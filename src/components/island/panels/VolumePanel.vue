@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import illustration from '@/assets/panel-illustrations/volume.png'
-import mutedImage from '@/assets/panel-illustrations/volume-muted.png'
+import { Volume2, VolumeX } from 'lucide-vue-next'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const level = ref<number | null>(null)
 const muted = ref(false)
@@ -75,9 +73,8 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
 
 <template>
   <div class="flex h-full min-h-0 items-stretch gap-2">
-    <img :src="illustration" class="size-20 shrink-0 self-center object-contain" alt="" aria-hidden="true" />
     <div class="flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-2">
-      <div class="flex items-end justify-between gap-2"><div><p class="text-xs text-muted-foreground">调节音量</p><p class="mt-1 text-3xl font-semibold leading-none tabular-nums">{{ level === null ? '—' : `${level}%` }}</p></div><Tooltip><TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-9" :disabled="level === null" :aria-label="muted ? '取消静音' : '静音'" @click="update({ muted: !muted })"><img :src="muted ? mutedImage : illustration" class="size-6 object-contain" alt="" aria-hidden="true" /></Button></TooltipTrigger><TooltipContent>{{ muted ? '取消静音' : '静音' }}</TooltipContent></Tooltip></div>
+      <div class="flex items-end justify-between gap-2"><div class="flex flex-col gap-2"><p class="text-xs text-muted-foreground">调节音量</p><p class="text-3xl font-semibold leading-none tabular-nums">{{ level === null ? '—' : `${level}%` }}</p></div><Button variant="ghost" size="icon" class="size-9" :disabled="level === null" :aria-label="muted ? '取消静音' : '静音'" @click="update({ muted: !muted })"><VolumeX v-if="muted" /><Volume2 v-else /></Button></div>
       <Slider :model-value="[level ?? 0]" :min="0" :max="100" :step="1" :disabled="level === null" aria-label="系统输出音量" @update:model-value="value => { if (value?.[0] !== undefined) update({ percent: value[0] }) }" />
       <div class="flex min-w-0 items-center gap-2"><p v-if="error || devicesError || muted" class="min-w-0 flex-1 truncate text-xs text-muted-foreground" role="status">{{ error || devicesError || '已静音' }}</p><Select :model-value="selectedDevice" :disabled="switching || !devices.length" @update:model-value="selectDevice"><SelectTrigger class="h-8 min-w-0 flex-1 text-xs" aria-label="选择输出设备"><SelectValue :placeholder="devicesError || (devices.length ? '选择输出设备' : '无可用输出设备')" /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="device in devices" :key="device.id" :value="device.id">{{ device.name }}</SelectItem></SelectGroup></SelectContent></Select></div>
     </div>

@@ -41,8 +41,7 @@ async function copyResult() { try { await invoke('write_clipboard', { text: resu
 
 <template>
   <div class="flex h-full min-h-0 flex-col justify-center gap-2">
-    <div class="flex items-center justify-between gap-2">
-      <div class="flex items-center gap-1.5 text-xs text-muted-foreground"><svg viewBox="0 0 24 24" class="size-4 text-primary" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h13l-3-3m3 3-3 3M20 16H7l3-3m-3 3 3 3" /></svg>实时换算</div>
+    <div class="flex items-center justify-end gap-2">
       <div class="flex items-center gap-1"><Select v-model="precision"><SelectTrigger class="h-7 w-20 px-2 text-xs" aria-label="有效数字位数"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="n in [4, 6, 8, 10]" :key="n" :value="String(n)">{{ n }} 位</SelectItem></SelectGroup></SelectContent></Select><Select v-model="category"><SelectTrigger class="h-7 w-24 text-xs" aria-label="换算类别"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="(item, key) in categories" :key="key" :value="key">{{ item.label }}</SelectItem></SelectGroup></SelectContent></Select></div>
     </div>
     <div class="flex min-w-0 items-center gap-2">

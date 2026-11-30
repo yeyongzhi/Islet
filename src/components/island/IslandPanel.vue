@@ -40,8 +40,6 @@ import { useIslandStore } from '@/stores/island'
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area'
 import { useSettingsStore } from '@/stores/settings'
 import { useNotifyStore, type NotifyItem } from '@/stores/notify'
-import MusicRhythm from '@/components/island/MusicRhythm.vue'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
 const panels = usePanelsStore()
 const island = useIslandStore()
@@ -145,14 +143,13 @@ async function hideIsland() {
     class="relative isolate grid h-full w-full select-none grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-2 text-foreground"
     aria-label="Islet 灵岛展开面板"
   >
-    <MusicRhythm v-if="!previewId && panels.activeId === 'music' && (open || renderContent) && settings.getPanelOption('music', 'rhythm', true)" class="z-0" />
     <!-- 顶部：日期时间或通知文字（可拖动；滚轮可切换面板），右侧设置菜单 -->
     <header
       class="relative z-10 flex h-8 shrink-0 cursor-default items-center justify-center"
       @pointerdown="emit('drag', $event)"
       @wheel="handleWheel"
     >
-      <div class="absolute left-[6.25rem] flex min-w-0 items-center justify-center" :class="notification?.tone === 'warn' ? 'right-32' : 'right-16'">
+      <div class="absolute left-[6.25rem] flex min-w-0 items-center justify-center" :class="notification ? (notification.tone === 'warn' ? 'right-32' : 'right-16') : 'right-[6.25rem]'">
         <div v-if="notification" class="flex min-w-0 max-w-full items-center justify-center gap-1.5 text-xs font-medium" :class="notification.tone === 'warn' ? 'text-red-400' : notification.tone === 'good' ? 'text-emerald-400' : 'text-foreground'" role="status" :title="notificationText">
           <component :is="notificationIcon" v-if="notificationIcon" class="size-4 shrink-0" aria-hidden="true" />
           <span class="truncate">{{ notificationText }}</span>
@@ -174,7 +171,7 @@ async function hideIsland() {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" class="w-44 overflow-hidden">
-          <ScrollArea class="h-[min(12rem,calc(var(--reka-dropdown-menu-content-available-height)-0.5rem))]">
+          <ScrollArea class="max-h-[min(12rem,calc(var(--reka-dropdown-menu-content-available-height)-0.5rem))] [&_[data-slot=scroll-area-viewport]]:max-h-[min(12rem,calc(var(--reka-dropdown-menu-content-available-height)-0.5rem))]">
             <DropdownMenuItem v-for="panel in panels.visiblePanels" :key="panel.id" @select="panels.select(panel.id)">
               <PanelIllustration :id="panel.id" class="size-4 object-contain" />
               {{ panel.label }}<span v-if="settings.prefs.favoritePanels.includes(panel.id)" aria-label="已收藏">★</span><span v-if="panels.activeId === panel.id" class="ml-auto">✓</span>
@@ -186,9 +183,9 @@ async function hideIsland() {
         <PanelIllustration v-if="activePanel" :id="activePanel.id" class="size-4 shrink-0 object-contain" />
         <span class="truncate">{{ activePanel?.label }}</span>
       </div>
-      <TooltipProvider :delay-duration="300">
-        <Tooltip>
-          <TooltipTrigger as-child>
+
+
+
             <Button
               variant="ghost"
               size="icon"
@@ -202,10 +199,10 @@ async function hideIsland() {
               <PinOff v-if="pinned" class="size-4" aria-hidden="true" />
               <Pin v-else class="size-4" aria-hidden="true" />
             </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ pinned ? '取消固定面板' : '固定面板' }}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+
+
+
+
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button
@@ -240,7 +237,7 @@ async function hideIsland() {
         class="absolute left-0 top-0 bottom-0 z-10 flex w-4 items-center justify-center"
         @wheel="handleWheel"
       >
-        <Tooltip><TooltipTrigger as-child><Button
+        <Button
           variant="ghost"
           size="icon"
           class="size-6 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
@@ -248,7 +245,7 @@ async function hideIsland() {
           @click="panels.prev()"
         >
           <ChevronLeft class="size-4" aria-hidden="true" />
-        </Button></TooltipTrigger><TooltipContent>上一个面板</TooltipContent></Tooltip>
+        </Button>
       </div>
       <!-- 右侧翻页箭头条（滚轮可切换面板） -->
       <div
@@ -256,7 +253,7 @@ async function hideIsland() {
         class="absolute right-0 top-0 bottom-0 z-10 flex w-4 items-center justify-center"
         @wheel="handleWheel"
       >
-        <Tooltip><TooltipTrigger as-child><Button
+        <Button
           variant="ghost"
           size="icon"
           class="size-6 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
@@ -264,7 +261,7 @@ async function hideIsland() {
           @click="panels.next()"
         >
           <ChevronRight class="size-4" aria-hidden="true" />
-        </Button></TooltipTrigger><TooltipContent>下一个面板</TooltipContent></Tooltip>
+        </Button>
       </div>
     </div>
 

@@ -1,7 +1,6 @@
 <script lang="ts" setup>
 import { computed } from 'vue'
-import offworkImage from '@/assets/panel-illustrations/offwork.png'
-import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
+import { BriefcaseBusiness, CalendarDays, Coffee, Wallet } from 'lucide-vue-next'
 import { useIslandStore } from '@/stores/island'
 import { useSettingsStore } from '@/stores/settings'
 import { PANEL_OPTIONS } from '@/stores/panels'
@@ -22,6 +21,23 @@ const payday = computed(
 const joinDate = computed(
   () => settings.getPanelOption('offwork', 'joinDate', PANEL_OPTIONS.offwork[2]!.default) as string,
 )
+
+const isRestDay = computed(() => {
+  const date = now.value
+  const day = date.getDay()
+  const mode: string = settings.getPanelOption<string>('offwork', 'workMode', 'double')
+  if (mode === 'custom') return settings.getPanelOption('offwork', `rest${day}`, day === 0 || day === 6) === true
+  if (day === 0) return true
+  if (day !== 6) return false
+  if (mode === 'single') return false
+  if (mode === 'alternate') {
+    const monday = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate() - ((day + 6) % 7))
+    const weeks = Math.round((monday - Date.UTC(2026, 10, 23)) / 604800000)
+    const baseDouble = settings.getPanelOption('offwork', 'alternateBase', 'double') === 'double'
+    return (Math.abs(weeks) % 2 === 0) === baseDouble
+  }
+  return true
+})
 
 /** 距下班 */
 const offwork = computed(() => formatOffworkCountdown(now.value, endTime.value))
@@ -53,20 +69,34 @@ const tenureText = computed(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 items-center gap-2">
-    <img :src="offworkImage" class="size-20 shrink-0 object-contain" alt="" aria-hidden="true" />
-    <div class="grid h-full min-w-0 flex-1 grid-cols-2 divide-x divide-border">
-    <div class="flex min-w-0 flex-col justify-center gap-2 pr-2">
-      <p class="flex items-center gap-2 text-xs text-muted-foreground"><PanelDetailIcon name="offwork" />距下班</p>
-      <p class="text-base font-semibold tabular-nums">{{ offwork }}</p>
-      <p class="text-xs text-muted-foreground">{{ endTime }} 下班</p>
-    </div>
-    <div class="flex min-w-0 flex-col justify-center gap-2 pl-2">
-      <p class="flex items-center gap-2 text-xs text-muted-foreground"><PanelDetailIcon name="coins" />距发工资</p>
-      <p class="truncate text-base font-semibold tabular-nums">{{ paydayText.text }}</p>
-      <p class="truncate text-xs text-muted-foreground">{{ paydayText.sub }}</p>
-      <p v-if="tenureText" class="flex items-center gap-1 truncate border-t border-border pt-2 text-xs text-muted-foreground"><PanelDetailIcon name="calendar" />工龄 {{ tenureText.text }}</p>
-    </div>
-    </div>
+  <div class="grid h-full min-h-0 grid-cols-2 gap-2">
+    <section class="flex min-w-0 flex-col justify-center gap-2">
+      <template v-if="isRestDay">
+        <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><Coffee class="size-4 shrink-0" />休息日</p>
+        <p class="text-lg font-semibold leading-tight">今天好好休息</p>
+        <p class="text-xs text-muted-foreground">慢下来，享受自己的时间</p>
+      </template>
+      <template v-else>
+        <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><BriefcaseBusiness class="size-4 shrink-0" />距下班</p>
+        <p class="text-xl font-semibold leading-tight tabular-nums">{{ offwork }}</p>
+        <p class="text-xs text-muted-foreground">{{ endTime }} 下班</p>
+      </template>
+    </section>
+    <section class="grid min-h-0 min-w-0 grid-rows-2 gap-2">
+      <div class="flex min-h-0 min-w-0 flex-col justify-center gap-1">
+        <div class="flex min-w-0 items-center justify-between gap-1 text-xs text-muted-foreground">
+          <p class="flex min-w-0 items-center gap-1.5"><Wallet class="size-4 shrink-0" /><span class="truncate">距发工资</span></p>
+          <span class="shrink-0 tabular-nums">{{ paydayText.sub }}</span>
+        </div>
+        <p class="truncate text-xl font-semibold leading-tight tabular-nums">{{ paydayText.text }}</p>
+      </div>
+      <div class="flex min-h-0 min-w-0 flex-col justify-center gap-1 border-t border-border">
+        <div class="flex min-w-0 items-center justify-between gap-1 text-xs text-muted-foreground">
+          <p class="flex min-w-0 items-center gap-1.5"><CalendarDays class="size-4 shrink-0" /><span>工龄</span></p>
+          <span class="shrink-0 tabular-nums">{{ tenureText ? joinDate : '未设置入职日期' }}</span>
+        </div>
+        <p class="truncate text-lg font-semibold leading-tight tabular-nums">{{ tenureText?.text ?? '—' }}</p>
+      </div>
+    </section>
   </div>
 </template>

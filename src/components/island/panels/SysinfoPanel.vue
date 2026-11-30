@@ -77,19 +77,19 @@ const batteryText = computed(() => {
         <Button size="sm" class="h-7 shrink-0 text-xs" @click="openAbout">详情</Button>
       </div>
       <div class="grid min-h-0 flex-1 grid-cols-2 gap-x-3 gap-y-1">
-        <div class="min-w-0 px-2 py-1">
+        <div class="min-w-0">
           <p class="flex items-center gap-1 text-xs text-muted-foreground"><img :src="cpuImage" class="size-4 shrink-0 object-contain" alt="" aria-hidden="true" />处理器</p>
           <p class="truncate text-xs font-medium" :title="info.cpu_name || '处理器信息不可用'">{{ info.cpu_name || '处理器信息不可用' }}</p>
         </div>
-        <div class="min-w-0 px-2 py-1">
+        <div class="min-w-0">
           <p class="flex items-center gap-1 text-xs text-muted-foreground"><img :src="memoryImage" class="size-4 shrink-0 object-contain" alt="" aria-hidden="true" />内存 / 线程</p>
           <p class="truncate text-xs font-medium tabular-nums">{{ info.memory_bytes ? `${(info.memory_bytes / 1073741824).toFixed(1)} GB` : '内存不可用' }} · {{ info.cpu_threads || '—' }} 线程</p>
         </div>
-        <div class="min-w-0 px-2 py-1">
+        <div class="min-w-0">
           <p class="flex items-center gap-1 text-xs text-muted-foreground"><img :src="uptimeImage" class="size-4 shrink-0 object-contain" alt="" aria-hidden="true" />开机 {{ bootText }}</p>
           <p class="truncate text-xs font-medium tabular-nums">运行 {{ uptimeText }}</p>
         </div>
-        <div class="min-w-0 px-2 py-1">
+        <div class="min-w-0">
           <p class="flex items-center gap-1 text-xs text-muted-foreground"><img :src="batteryImage" class="size-4 shrink-0 object-contain" alt="" aria-hidden="true" />电源</p>
           <p class="truncate text-xs font-medium tabular-nums">{{ batteryText }}</p>
         </div>

@@ -24,7 +24,7 @@ const curvedEyes = computed(() => currentMood.value === 'excited' || currentMood
 </script>
 
 <template>
-  <div class="robot-face" :class="{ groove: !mood && !!music.state?.playing, preview: !!mood }" aria-hidden="true">
+  <div class="robot-face" :class="{ preview: !!mood }" aria-hidden="true">
     <svg viewBox="0 0 48 32" class="size-full">
       <g v-if="curvedEyes && !blinking" class="stroke">
         <path v-if="currentMood === 'excited'" d="M8 16 Q12.5 8 17 16 M31 16 Q35.5 8 40 16" />
@@ -46,7 +46,6 @@ const curvedEyes = computed(() => currentMood.value === 'excited' || currentMood
 
 <style scoped>
 .robot-face { display: block; animation: sway 3.2s ease-in-out infinite alternate; transform-origin: center; }
-.robot-face.groove { animation-duration: .9s; }
 .robot-face.preview { animation: none; }
 @keyframes sway { from { transform: translateX(-1px) rotate(-1deg); } to { transform: translateX(1px) rotate(1deg); } }
 .eye { fill: var(--foreground); transform-origin: center; transform-box: fill-box; transition: transform 90ms ease-out; }

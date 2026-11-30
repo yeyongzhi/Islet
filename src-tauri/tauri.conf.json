@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Islet",
-  "version": "0.1.0-beta.8",
+  "version": "0.1.0-beta.9",
   "identifier": "com.winisland.app",
   "build": {
     "frontendDist": "../dist",
@@ -51,6 +51,7 @@
   },
   "bundle": {
     "active": true,
+    "resources": ["LICENSE-AF-MEDIA-BAR", "LICENSE-NETEASE-DISCORDRPC", "LICENSE-MISANS.pdf"],
     "targets": [
       "nsis"
     ],

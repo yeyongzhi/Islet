@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
-import networkImage from '@/assets/panel-illustrations/network.png'
+import { ArrowDown, ArrowUp } from 'lucide-vue-next'
 import TrendLine from '@/components/island/TrendLine.vue'
 import { Button } from '@/components/ui/button'
 import { useCompactMetricsStore } from '@/stores/compactMetrics'
@@ -56,14 +55,13 @@ onBeforeUnmount(() => { window.clearInterval(connectionTimer); if (!props.previe
 <template>
   <div class="flex h-full min-h-0 min-w-0 flex-col gap-1">
     <div class="flex min-w-0 shrink-0 items-center gap-2">
-      <img :src="networkImage" class="size-8 shrink-0 object-contain" alt="" aria-hidden="true" />
       <div class="min-w-0 flex-1"><p class="truncate text-sm font-semibold" :title="connection?.name ?? undefined">{{ connection?.name || (connection?.connected ? '当前网络' : '网络连接') }}</p><p class="truncate text-xs text-muted-foreground" role="status">{{ connectionText }}</p></div>
       <Button v-if="connectionFailed || speedFailed" variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="refreshConnection(); refreshSpeed()">重试</Button><span v-else class="shrink-0 text-[10px] text-muted-foreground" title="网速为所有网卡流量之和">全部网卡</span>
     </div>
-    <div class="grid min-h-0 flex-1 grid-cols-2 divide-x divide-border">
-      <div v-for="item in [{ label: '下载', icon: 'download', value: speed?.down_kbps, history: downHistory }, { label: '上传', icon: 'upload', value: speed?.up_kbps, history: upHistory }]" :key="item.label" class="min-h-0 min-w-0 gap-0  py-0 ">
-        <div class="flex h-full min-h-0 flex-col justify-between gap-0.5 px-3 py-1">
-          <p class="flex items-center gap-1 text-xs text-muted-foreground"><PanelDetailIcon :name="item.icon" />{{ item.label }}</p>
+    <div class="grid min-h-0 flex-1 grid-cols-2 gap-3">
+      <div v-for="item in [{ label: '下载', icon: ArrowDown, value: speed?.down_kbps, history: downHistory }, { label: '上传', icon: ArrowUp, value: speed?.up_kbps, history: upHistory }]" :key="item.label" class="min-h-0 min-w-0 gap-0  py-0 ">
+        <div class="flex h-full min-h-0 flex-col justify-between gap-0.5">
+          <p class="flex items-center gap-1 text-xs text-muted-foreground"><component :is="item.icon" class="size-4" aria-hidden="true" />{{ item.label }}</p>
           <p class="truncate text-base font-semibold tabular-nums">{{ formatSpeed(item.value) }}</p>
           <p v-if="speedFailed" class="truncate text-xs text-muted-foreground">{{ item.value == null ? '读取失败' : '更新失败 · 旧数据' }}</p>
           <TrendLine v-else-if="item.history.length > 1" :values="[...item.history].reverse()" :label="`${item.label}速度`" />

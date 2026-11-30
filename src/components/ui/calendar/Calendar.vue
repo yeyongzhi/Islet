@@ -12,13 +12,13 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { CalendarCell, CalendarCellTrigger, CalendarGrid, CalendarGridBody, CalendarGridHead, CalendarGridRow, CalendarHeadCell, CalendarHeader, CalendarHeading, CalendarNextButton, CalendarPrevButton } from "."
 
-const props = withDefaults(defineProps<CalendarRootProps & { class?: HTMLAttributes["class"], layout?: LayoutTypes, yearRange?: DateValue[] }>(), {
+const props = withDefaults(defineProps<CalendarRootProps & { class?: HTMLAttributes["class"], layout?: LayoutTypes, yearRange?: DateValue[], hideNavigationTooltip?: boolean }>(), {
   modelValue: undefined,
   layout: undefined,
 })
 const emits = defineEmits<CalendarRootEmits>()
 
-const delegatedProps = reactiveOmit(props, "class", "layout", "placeholder")
+const delegatedProps = reactiveOmit(props, "class", "layout", "placeholder", "hideNavigationTooltip")
 
 const placeholder = useVModel(props, "placeholder", emits, {
   passive: true,
@@ -123,10 +123,12 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       </slot>
 
       <nav class="pointer-events-none flex items-center gap-1 absolute top-0 inset-x-0 justify-between">
-        <Tooltip><TooltipTrigger as-child><CalendarPrevButton aria-label="上个月">
+        <CalendarPrevButton v-if="hideNavigationTooltip" aria-label="上个月"><slot name="calendar-prev-icon" /></CalendarPrevButton>
+        <Tooltip v-else><TooltipTrigger as-child><CalendarPrevButton aria-label="上个月">
           <slot name="calendar-prev-icon" />
         </CalendarPrevButton></TooltipTrigger><TooltipContent>上个月</TooltipContent></Tooltip>
-        <Tooltip><TooltipTrigger as-child><CalendarNextButton aria-label="下个月">
+        <CalendarNextButton v-if="hideNavigationTooltip" aria-label="下个月"><slot name="calendar-next-icon" /></CalendarNextButton>
+        <Tooltip v-else><TooltipTrigger as-child><CalendarNextButton aria-label="下个月">
           <slot name="calendar-next-icon" />
         </CalendarNextButton></TooltipTrigger><TooltipContent>下个月</TooltipContent></Tooltip>
       </nav>

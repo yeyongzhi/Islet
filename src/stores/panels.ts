@@ -77,7 +77,7 @@ export interface PanelOptionDef {
 export const PANEL_CATEGORY_ORDER: PanelCategory[] = ['信息', '工具', '健康']
 
 export const PANELS: PanelMeta[] = [
-  { id: 'calendar', label: '日历', icon: CalendarDays, category: '信息', desc: '当月日历与天气概要' },
+  { id: 'calendar', label: '天气日历', icon: CalendarDays, category: '信息', desc: '当月日历与天气概要' },
   { id: 'clock', label: '日期时间', icon: Clock, category: '信息', desc: '日期、星期与时间，支持秒与 12/24 小时制' },
   { id: 'progress', label: '时间进度', icon: TrendingUp, category: '信息', desc: '今天/本周/本月/本年的进度' },
   { id: 'countdown', label: '倒数日', icon: CalendarX2, category: '信息', desc: '距离纪念日/deadline 还有几天' },
@@ -125,7 +125,7 @@ export const PANEL_OPTIONS: Record<PanelId, PanelOptionDef[]> = {
   netspeed: [],
   disks: [],
   sysinfo: [],
-  music: [{ key: 'rhythm', label: '开启动画律动', type: 'switch', default: true }],
+  music: [],
   pomodoro: [],
   clipboard: [],
   transfer: [],
@@ -139,6 +139,16 @@ export const PANEL_OPTIONS: Record<PanelId, PanelOptionDef[]> = {
     { key: 'endTime', label: '下班时间', type: 'select', default: '18:00', options: TIME_OPTIONS },
     { key: 'payday', label: '发薪日（每月几号）', type: 'select', default: '10', options: Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 号` })) },
     { key: 'joinDate', label: '入职日期（算工龄）', type: 'date', default: '' },
+    { key: 'workMode', label: '工作模式', type: 'select', default: 'double', options: [{ value: 'double', label: '双休' }, { value: 'single', label: '单休' }, { value: 'alternate', label: '大小周' }, { value: 'custom', label: '自定义' }] },
+    { key: 'alternateBase', label: '大小周基准（2026-11-23 当周）', type: 'select', default: 'double', options: [{ value: 'double', label: '双休' }, { value: 'single', label: '单休' }] },
+    { key: 'rest1', label: '周一休息', type: 'switch', default: false },
+    { key: 'rest2', label: '周二休息', type: 'switch', default: false },
+    { key: 'rest3', label: '周三休息', type: 'switch', default: false },
+    { key: 'rest4', label: '周四休息', type: 'switch', default: false },
+    { key: 'rest5', label: '周五休息', type: 'switch', default: false },
+    { key: 'rest6', label: '周六休息', type: 'switch', default: true },
+    { key: 'rest0', label: '周日休息', type: 'switch', default: true },
+
   ],
   sedentary: [
     { key: 'intervalMin', label: '提醒间隔', type: 'select', default: '60', options: MINUTE_OPTIONS([30, 45, 60, 90, 120]) },

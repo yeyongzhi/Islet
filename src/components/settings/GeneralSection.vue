@@ -111,15 +111,17 @@ async function setAutoStart(enabled: boolean) {
       <p class="text-xs text-muted-foreground">调整灵动岛背景的透明程度，不影响文字和图标。</p>
       <div class="flex items-center justify-between gap-3">
         <span class="text-sm">界面字体</span>
-        <Select :model-value="settings.prefs.fontFamily || '__system__'" @update:model-value="v => settings.set('fontFamily', v === '__system__' ? '' : String(v))">
-          <SelectTrigger class="w-56" aria-label="界面字体"><SelectValue placeholder="系统默认" /></SelectTrigger>
+        <Select :model-value="settings.prefs.fontFamily || '__misans__'" @update:model-value="v => settings.set('fontFamily', v === '__misans__' ? '' : String(v))">
+          <SelectTrigger class="w-56" aria-label="界面字体"><SelectValue placeholder="MiSans（内置）" /></SelectTrigger>
           <SelectContent><SelectGroup>
+            <SelectItem value="__misans__"><span style="font-family: 'Islet MiSans', sans-serif">MiSans（内置） · 字体预览 Aa 123</span></SelectItem>
             <SelectItem value="__system__">系统默认</SelectItem>
-            <SelectItem v-if="settings.prefs.fontFamily && !systemFonts.includes(settings.prefs.fontFamily)" :value="settings.prefs.fontFamily">{{ settings.prefs.fontFamily }}（不可用）</SelectItem>
+            <SelectItem v-if="settings.prefs.fontFamily && settings.prefs.fontFamily !== '__system__' && !systemFonts.includes(settings.prefs.fontFamily)" :value="settings.prefs.fontFamily">{{ settings.prefs.fontFamily }}（不可用）</SelectItem>
             <SelectItem v-for="font in systemFonts" :key="font" :value="font"><span :style="{ fontFamily: JSON.stringify(font) }">{{ font }} · 字体预览 Aa 123</span></SelectItem>
           </SelectGroup></SelectContent>
         </Select>
       </div>
+      <p class="text-xs text-muted-foreground">内置 MiSans 覆盖灵动岛与设置窗口，也可切换为系统字体。</p>
       <p v-if="fontError" class="text-xs text-destructive">{{ fontError }}</p>
     </section>
     <section class="flex flex-col gap-3">

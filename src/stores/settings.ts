@@ -32,6 +32,7 @@ export const PANEL_SIZES: Record<PanelSize, { label: string; w: number; h: numbe
 }
 
 export interface Preferences {
+  autoDownloadUpdate: boolean
   appearanceMode: AppearanceMode
   themeColor: string
   borderRadius: number
@@ -116,7 +117,8 @@ export interface Preferences {
 }
 
 export const THEME_COLORS = [
-  { id: 'violet', label: '紫罗兰（默认）', primary: '#7c3aed', primaryForeground: '#ffffff' },
+  { id: 'black', label: '黑色（默认）', primary: '#18181b', primaryForeground: '#ffffff' },
+  { id: 'violet', label: '紫罗兰', primary: '#7c3aed', primaryForeground: '#ffffff' },
   { id: 'red', label: '红', primary: '#ef4444', primaryForeground: '#ffffff' },
   { id: 'orange', label: '橙', primary: '#f97316', primaryForeground: '#ffffff' },
   { id: 'amber', label: '黄', primary: '#f59e0b', primaryForeground: '#1c1917' },
@@ -126,8 +128,9 @@ export const THEME_COLORS = [
 ] as const
 
 const DEFAULTS: Preferences = {
+  autoDownloadUpdate: false,
   appearanceMode: 'dark',
-  themeColor: 'violet',
+  themeColor: 'black',
   borderRadius: 24,
   fontSize: 14,
   fontFamily: '',
@@ -320,7 +323,9 @@ export const useSettingsStore = defineStore('settings', () => {
   function applyAppearance() {
     const p = prefs.value
     const root = document.documentElement
-    root.style.fontFamily = p.fontFamily ? `${JSON.stringify(p.fontFamily)}, sans-serif` : ''
+    root.style.fontFamily = p.fontFamily === '__system__'
+      ? 'system-ui, sans-serif'
+      : p.fontFamily ? `${JSON.stringify(p.fontFamily)}, system-ui, sans-serif` : '"Islet MiSans", system-ui, sans-serif'
     root.style.setProperty('--island-opacity', `${p.backgroundOpacity}%`)
     root.style.setProperty('--radius', `${p.borderRadius}px`)
     // 设置窗口按档位缩放字号；岛窗口在自身视图中固定 13px 紧凑基准
@@ -328,18 +333,14 @@ export const useSettingsStore = defineStore('settings', () => {
       root.style.fontSize = `${(16 * p.fontSize) / 14}px`
     }
     const theme = THEME_COLORS.find((t) => t.id === p.themeColor) ?? THEME_COLORS[0]
-    if (isSettingsWindow) {
-      root.style.setProperty('--primary', theme.primary)
-      root.style.setProperty('--primary-foreground', theme.primaryForeground)
-    } else {
-      root.style.removeProperty('--primary')
-      root.style.removeProperty('--primary-foreground')
-    }
     const dark =
       p.appearanceMode === 'dark' ||
       (p.appearanceMode === 'system' &&
         window.matchMedia('(prefers-color-scheme: dark)').matches)
     root.classList.toggle('dark', dark)
+    // 黑色主题在暗色背景上使用浅色强调色，保证按钮和选中状态可见。
+    root.style.setProperty('--primary', theme.id === 'black' && dark ? '#fafafa' : theme.primary)
+    root.style.setProperty('--primary-foreground', theme.id === 'black' && dark ? '#18181b' : theme.primaryForeground)
   }
 
   /** 接收一份偏好并应用（不落盘、不再广播，避免事件循环） */

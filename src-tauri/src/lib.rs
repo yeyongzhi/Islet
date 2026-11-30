@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod netease_timeline;
+
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -109,6 +112,7 @@ fn inspect_transfer_paths(paths: Vec<String>) -> Vec<serde_json::Value> {
 
 struct AppState {
     updating: AtomicBool,
+    downloaded_update: std::sync::Mutex<Option<(PathBuf, String)>>,
     clipboard_started: AtomicBool,
     clipboard_enabled: AtomicBool,
     restore_hotkey: AtomicBool,
@@ -135,13 +139,13 @@ fn update_version_order(version: &semver::Version) -> semver::Version {
     normalized
 }
 
-/// 检查官方版本并下载校验安装包；启动安装程序后退出，安装结束由 NSIS 重启应用。
+/// 检查官方版本，可选下载并校验安装包；安装由用户另行确认。
 #[tauri::command]
-async fn check_and_install_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+async fn check_update(app: AppHandle, state: State<'_, AppState>, download: bool) -> Result<String, String> {
     if !state.updating.load(Ordering::SeqCst) {
         let _ = app.emit("island://update-progress", serde_json::json!({"stage":"check"}));
     }
-    let result = run_update(&app, &state).await;
+    let result = run_update(&app, &state, download).await;
     // 并发请求不得覆盖正在进行的下载状态。
     if !state.updating.load(Ordering::SeqCst) {
         match &result {
@@ -152,7 +156,7 @@ async fn check_and_install_update(app: AppHandle, state: State<'_, AppState>) ->
     result
 }
 
-async fn run_update(app: &AppHandle, state: &State<'_, AppState>) -> Result<String, String> {
+async fn run_update(app: &AppHandle, state: &State<'_, AppState>, download: bool) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -169,6 +173,10 @@ async fn run_update(app: &AppHandle, state: &State<'_, AppState>) -> Result<Stri
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_| "当前版本号无效")?;
     if update_version_order(&latest) <= update_version_order(&current) { return Ok("当前已是最新版本".into()); }
     let version = latest.to_string();
+    if state.downloaded_update.lock().map_err(|e| e.to_string())?.as_ref().is_some_and(|(_, v)| v == &version) {
+        let _ = app.emit("island://update-progress", serde_json::json!({"stage":"ready", "version":version}));
+        return Ok(format!("v{version} 已下载，等待安装"));
+    }
     if let Ok(response) = client.get("https://raw.githubusercontent.com/yeyongzhi/Islet/main/CHANGELOG.md").send().await {
         if let Ok(changelog) = response.text().await {
             let header = format!("## v{version}");
@@ -176,6 +184,10 @@ async fn run_update(app: &AppHandle, state: &State<'_, AppState>) -> Result<Stri
                 let _ = app.emit("island://update-progress", serde_json::json!({"stage":"changelog", "version":version, "changelog":section}));
             }
         }
+    }
+    if !download {
+        let _ = app.emit("island://update-progress", serde_json::json!({"stage":"available", "version":version}));
+        return Ok(format!("发现新版本 v{version}"));
     }
     let tag = format!("v{version}");
     let arch = if cfg!(target_arch = "x86_64") { "x64" } else if cfg!(target_arch = "aarch64") { "arm64" } else { return Err("当前架构不支持自动更新".into()); };
@@ -208,10 +220,18 @@ async fn run_update(app: &AppHandle, state: &State<'_, AppState>) -> Result<Stri
         Ok(())
     }.await;
     if let Err(error) = download_result { let _ = fs::remove_file(&path); let _ = fs::remove_dir(&directory); return Err(error); }
-    let _ = app.emit("island://update-progress", serde_json::json!({"stage":"install", "version":version}));
-    std::process::Command::new(&path).args(["/P", "/UPDATE", "/R"]).spawn().map_err(|e| format!("无法启动安装程序：{e}"))?;
+    *state.downloaded_update.lock().map_err(|e| e.to_string())? = Some((path, version.clone()));
+    let _ = app.emit("island://update-progress", serde_json::json!({"stage":"ready", "version":version}));
+    Ok(format!("v{version} 已下载，等待安装"))
+}
+
+#[tauri::command]
+fn install_downloaded_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let update = state.downloaded_update.lock().map_err(|e| e.to_string())?;
+    let (path, _) = update.as_ref().ok_or("没有已下载的更新，请重新检查")?;
+    std::process::Command::new(path).args(["/P", "/UPDATE", "/R"]).spawn().map_err(|e| format!("无法启动安装程序：{e}"))?;
     app.exit(0);
-    Ok(format!("正在安装 v{version}"))
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -625,8 +645,8 @@ async fn get_launch_icon(path: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use std::os::windows::process::CommandExt;
         if path.starts_with("http:") || path.starts_with("https:") { return Ok(None); }
-        let path = if path.starts_with("shell:") { "explorer.exe".to_owned() } else if path.starts_with("ms-settings:") { format!("{}\\ImmersiveControlPanel\\SystemSettings.exe", std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned())) } else { path };
-        let script = r#"Add-Type -AssemblyName System.Drawing; $p = $env:ISLET_ICON_PATH; if (-not (Test-Path -LiteralPath $p)) { $c = Get-Command $p -ErrorAction SilentlyContinue; if ($c) { $p = $c.Source } }; if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { exit 0 }; $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($p); if ($icon) { $bitmap = $icon.ToBitmap(); $stream = [System.IO.MemoryStream]::new(); $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); [Console]::Write([Convert]::ToBase64String($stream.ToArray())); $stream.Dispose(); $bitmap.Dispose(); $icon.Dispose() }"#;
+        let path = if path.starts_with("ms-settings:") { format!("{}\\ImmersiveControlPanel\\SystemSettings.exe", std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned())) } else { path };
+        let script = r#"Add-Type -AssemblyName System.Drawing; $p = $env:ISLET_ICON_PATH; if ($p -like 'shell:*') { Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class IsletShellIcon { [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct Info { public IntPtr icon; public int index; public uint attributes; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=80)] public string type; } [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SHParseDisplayName(string name, IntPtr binding, out IntPtr pidl, uint mask, out uint attrs); [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SHGetFileInfo(IntPtr pidl, uint attrs, out Info info, uint size, uint flags); [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr icon); [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr p); }'; $pidl = [IntPtr]::Zero; $attrs = [uint32]0; if ([IsletShellIcon]::SHParseDisplayName($p, [IntPtr]::Zero, [ref]$pidl, 0, [ref]$attrs) -eq 0) { try { $info = New-Object IsletShellIcon+Info; $result = [IsletShellIcon]::SHGetFileInfo($pidl, 0, [ref]$info, [Runtime.InteropServices.Marshal]::SizeOf([type][IsletShellIcon+Info]), 0x108); if ($result -ne [IntPtr]::Zero -and $info.icon -ne [IntPtr]::Zero) { try { $icon = [System.Drawing.Icon]::FromHandle($info.icon); $bitmap = $icon.ToBitmap(); $stream = [System.IO.MemoryStream]::new(); $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); [Console]::Write([Convert]::ToBase64String($stream.ToArray())); $stream.Dispose(); $bitmap.Dispose() } finally { [void][IsletShellIcon]::DestroyIcon($info.icon) } } } finally { [IsletShellIcon]::CoTaskMemFree($pidl) } }; exit 0 }; if (-not (Test-Path -LiteralPath $p)) { $c = Get-Command $p -ErrorAction SilentlyContinue; if ($c) { $p = $c.Source } }; if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { exit 0 }; $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($p); if ($icon) { $bitmap = $icon.ToBitmap(); $stream = [System.IO.MemoryStream]::new(); $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); [Console]::Write([Convert]::ToBase64String($stream.ToArray())); $stream.Dispose(); $bitmap.Dispose(); $icon.Dispose() }"#;
         let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("ISLET_ICON_PATH", path).creation_flags(0x08000000).output().map_err(|e| e.to_string())?;
         if !output.status.success() { return Ok(None); }
         let encoded = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1175,6 +1195,24 @@ async fn start_files_drag(
     rx.recv().map_err(|e| e.to_string())?
 }
 
+/// 将文件或文件夹作为文件列表写入 Windows 剪贴板，可直接在资源管理器粘贴。
+#[tauri::command]
+async fn copy_transfer_files(paths: Vec<String>) -> Result<(), String> {
+    if paths.is_empty() { return Err("没有可复制的文件".into()); }
+    if paths.iter().any(|path| !PathBuf::from(path).exists()) { return Err("原文件不存在，请检查后重试".into()); }
+    let json = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::os::windows::process::CommandExt;
+        let script = r#"$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Windows.Forms; $items = [System.Collections.Specialized.StringCollection]::new(); foreach ($path in (ConvertFrom-Json -InputObject $env:ISLET_COPY_FILES)) { [void]$items.Add([string]$path) }; [System.Windows.Forms.Clipboard]::SetFileDropList($items)"#;
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-NonInteractive", "-Command", script])
+            .env("ISLET_COPY_FILES", json)
+            .creation_flags(0x08000000)
+            .output().map_err(|e| e.to_string())?;
+        if output.status.success() { Ok(()) } else { Err("无法写入系统剪贴板，请重试".into()) }
+    }).await.map_err(|e| e.to_string())?
+}
+
 // ---------- SMTC（Windows 系统媒体控制） ----------
 
 #[derive(Serialize)]
@@ -1190,6 +1228,26 @@ struct MediaStateOut {
     can_next: bool,
     can_prev: bool,
     can_seek: bool,
+    title_only: bool,
+    netease_track_id: Option<String>,
+}
+
+fn select_media_session(manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager) -> Result<windows::Media::Control::GlobalSystemMediaTransportControlsSession, String> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+    let current = manager.GetCurrentSession().ok();
+    if let Some(session) = &current {
+        if session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) {
+            return Ok(session.clone());
+        }
+    }
+    if let Ok(sessions) = manager.GetSessions() {
+        for session in sessions {
+            if session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) {
+                return Ok(session);
+            }
+        }
+    }
+    current.ok_or_else(|| "无活动媒体会话".to_string())
 }
 
 /// 读取当前系统媒体会话状态；无播放会话时返回 None
@@ -1204,8 +1262,16 @@ async fn get_media_state() -> Result<Option<MediaStateOut>, String> {
         .map_err(|e| e.to_string())?
         .await
         .map_err(|e| e.to_string())?;
-    let Ok(session) = manager.GetCurrentSession() else {
-        return Ok(None);
+    let Ok(session) = select_media_session(&manager) else {
+        return tauri::async_runtime::spawn_blocking(|| {
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Process cloudmusic -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match ' - ' } | Select-Object -First 1 -ExpandProperty MainWindowTitle"])
+                .creation_flags(0x08000000).output().map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let Some((title, artist)) = text.split_once(" - ") else { return Ok(None) };
+            Ok(Some(MediaStateOut { title: title.trim().to_string(), artist: artist.trim().to_string(), player: "网易云音乐 · 窗口标题".into(), position_secs: 0.0, duration_secs: 0.0, playing: false, can_play: false, can_pause: false, can_next: false, can_prev: false, can_seek: false, title_only: true, netease_track_id: None }))
+        }).await.map_err(|e| e.to_string())?;
     };
 
     let playback = session.GetPlaybackInfo().map_err(|e| e.to_string())?;
@@ -1214,8 +1280,8 @@ async fn get_media_state() -> Result<Option<MediaStateOut>, String> {
     let playing = playback.PlaybackStatus().map_err(|e| e.to_string())?
         == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
     let timeline = session.GetTimelineProperties().map_err(|e| e.to_string())?;
-    let position_secs = timeline.Position().map_err(|e| e.to_string())?.Duration as f64 / 1e7;
-    let duration_secs = timeline.EndTime().map_err(|e| e.to_string())?.Duration as f64 / 1e7;
+    let mut position_secs = timeline.Position().map_err(|e| e.to_string())?.Duration as f64 / 1e7;
+    let mut duration_secs = timeline.EndTime().map_err(|e| e.to_string())?.Duration as f64 / 1e7;
 
     let props = session
         .TryGetMediaPropertiesAsync()
@@ -1224,11 +1290,20 @@ async fn get_media_state() -> Result<Option<MediaStateOut>, String> {
         .map_err(|e| e.to_string())?;
     let title = props.Title().map_err(|e| e.to_string())?.to_string();
     let artist = props.Artist().map_err(|e| e.to_string())?.to_string();
+    let mut netease_track_id = None;
+    if duration_secs <= 0.0 && player.to_ascii_lowercase().ends_with("cloudmusic.exe") {
+        let expected_title = title.clone();
+        if let Ok(Some((position, duration, id))) = tauri::async_runtime::spawn_blocking(move || netease_timeline::timeline(&expected_title, playing)).await {
+            position_secs = position;
+            duration_secs = duration;
+            netease_track_id = Some(id);
+        }
+    }
 
     Ok(Some(MediaStateOut { title, artist, position_secs, duration_secs, playing, player,
         can_play: controls.IsPlayEnabled().unwrap_or(false), can_pause: controls.IsPauseEnabled().unwrap_or(false),
         can_next: controls.IsNextEnabled().unwrap_or(false), can_prev: controls.IsPreviousEnabled().unwrap_or(false),
-        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false) }))
+        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false) || netease_track_id.is_some(), title_only: false, netease_track_id }))
 }
 
 #[tauri::command]
@@ -1238,9 +1313,36 @@ async fn media_seek(position_secs: f64) -> Result<(), String> {
         return Err("无效的播放位置".into());
     }
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())?;
-    let session = manager.GetCurrentSession().map_err(|_| "无活动媒体会话".to_string())?;
+    let session = select_media_session(&manager)?;
     let controls = session.GetPlaybackInfo().map_err(|e| e.to_string())?.Controls().map_err(|e| e.to_string())?;
-    if !controls.IsPlaybackPositionEnabled().unwrap_or(false) { return Err("播放器不支持调整进度".into()); }
+    if !controls.IsPlaybackPositionEnabled().unwrap_or(false) {
+        let player = session.SourceAppUserModelId().map(|id| id.to_string()).unwrap_or_default();
+        if !player.to_ascii_lowercase().ends_with("cloudmusic.exe") { return Err("播放器不支持调整进度".into()); }
+        let properties = session.TryGetMediaPropertiesAsync().map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())?;
+        let title = properties.Title().map_err(|e| e.to_string())?.to_string();
+        let playing = session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).map_err(|e| e.to_string())?
+            == windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        return tauri::async_runtime::spawn_blocking(move || {
+            use base64::Engine;
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            use windows::core::HSTRING;
+            let (_, duration, id) = netease_timeline::timeline(&title, playing).ok_or("无法确认当前网易云歌曲和进度")?;
+            let target = position_secs.clamp(0.0, duration);
+            let payload = serde_json::json!({"cmd": "seek", "value": target}).to_string();
+            let uri = format!("orpheus://{}", base64::engine::general_purpose::STANDARD.encode(payload));
+            let result = unsafe { ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL) };
+            if result.0 as isize <= 32 { return Err("无法向网易云发送进度调整".to_string()); }
+            for _ in 0..12 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if let Some((position, _, actual_id)) = netease_timeline::timeline(&title, playing) {
+                    if actual_id != id { return Err("歌曲已切换，请重新调整进度".to_string()); }
+                    if (position - target).abs() <= 3.0 { return Ok(()); }
+                }
+            }
+            Err("网易云未确认进度调整".to_string())
+        }).await.map_err(|e| e.to_string())?;
+    }
     let timeline = session.GetTimelineProperties().map_err(|e| e.to_string())?;
     let min = timeline.MinSeekTime().map_err(|e| e.to_string())?.Duration;
     let max = timeline.MaxSeekTime().map_err(|e| e.to_string())?.Duration;
@@ -1248,6 +1350,20 @@ async fn media_seek(position_secs: f64) -> Result<(), String> {
     let requested = ((position_secs * 1e7).round() as i64).clamp(min, max);
     let accepted = session.TryChangePlaybackPositionAsync(requested).map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())?;
     if accepted { Ok(()) } else { Err("播放器未接受进度调整".into()) }
+}
+
+/// 按已验证的网易云歌曲 ID 获取带时间戳的歌词。
+#[tauri::command]
+async fn get_netease_lyrics(track_id: String) -> Result<Option<String>, String> {
+    if track_id.is_empty() || track_id.len() > 32 || !track_id.bytes().all(|b| b.is_ascii_digit()) { return Err("无效的歌曲 ID".into()); }
+    let url = format!("https://music.163.com/api/song/lyric?id={track_id}&lv=-1");
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).user_agent("Mozilla/5.0").build().map_err(|e| e.to_string())?;
+    let response = client.get(url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
+    if response.content_length().is_some_and(|size| size > 1_000_000) { return Err("歌词数据过大".into()); }
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > 1_000_000 { return Err("歌词数据过大".into()); }
+    let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(data.get("lrc").and_then(|lrc| lrc.get("lyric")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string))
 }
 
 /// 读取当前媒体会话的专辑封面，返回 data URL；无封面时返回 None
@@ -1262,7 +1378,7 @@ async fn get_media_thumbnail() -> Result<Option<String>, String> {
             .map_err(|e| e.to_string())?
             .join()
             .map_err(|e| e.to_string())?;
-        let Ok(session) = manager.GetCurrentSession() else {
+        let Ok(session) = select_media_session(&manager) else {
             return Ok(None);
         };
         let props = session
@@ -1283,7 +1399,9 @@ async fn get_media_thumbnail() -> Result<Option<String>, String> {
         let content_type = stream
             .ContentType()
             .map(|c| c.to_string())
-            .unwrap_or_else(|_| "image/png".to_string());
+            .unwrap_or_default();
+        // 部分播放器返回以逗号分隔的 MIME 列表，data URL 只能使用一个 MIME 类型。
+        let content_type = content_type.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
         let size = stream.Size().map_err(|e| e.to_string())?;
         if size == 0 {
             return Ok(None);
@@ -1299,6 +1417,12 @@ async fn get_media_thumbnail() -> Result<Option<String>, String> {
 
         let mut buf = vec![0u8; loaded as usize];
         reader.ReadBytes(&mut buf).map_err(|e| e.to_string())?;
+        let content_type = if buf.starts_with(&[0xff, 0xd8, 0xff]) { "image/jpeg" }
+            else if buf.starts_with(b"\x89PNG\r\n\x1a\n") { "image/png" }
+            else if buf.starts_with(b"GIF8") { "image/gif" }
+            else if buf.starts_with(b"RIFF") && buf.get(8..12) == Some(b"WEBP") { "image/webp" }
+            else if matches!(content_type.as_str(), "image/jpeg" | "image/png" | "image/gif" | "image/webp") { content_type.as_str() }
+            else { return Ok(None) };
 
         Ok(Some(format!(
             "data:{content_type};base64,{}",
@@ -1318,7 +1442,7 @@ async fn media_control(action: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .await
         .map_err(|e| e.to_string())?;
-    let Ok(session) = manager.GetCurrentSession() else {
+    let Ok(session) = select_media_session(&manager) else {
         return Err("无活动媒体会话".to_string());
     };
     let accepted = match action.as_str() {
@@ -1572,6 +1696,7 @@ pub fn run() {
         ))
         .manage(AppState {
             updating: AtomicBool::new(false),
+            downloaded_update: std::sync::Mutex::new(None),
             clipboard_started: AtomicBool::new(false),
             clipboard_enabled: AtomicBool::new(false),
             system: std::sync::Mutex::new(sysinfo::System::new()),
@@ -1585,7 +1710,8 @@ pub fn run() {
             )),
         })
         .invoke_handler(tauri::generate_handler![
-            check_and_install_update,
+            check_update,
+            install_downloaded_update,
             list_system_fonts,
             set_island_state,
             finish_drag,
@@ -1596,6 +1722,7 @@ pub fn run() {
             select_island_monitor,
             apply_island_layout,
             get_media_thumbnail,
+            get_netease_lyrics,
             quit_app,
             set_island_visible,
             restore_hotkey_available,
@@ -1615,6 +1742,7 @@ pub fn run() {
             save_transfer,
             inspect_transfer_paths,
             start_files_drag,
+            copy_transfer_files,
             get_system_stats,
             get_network_speed,
             get_network_connection,

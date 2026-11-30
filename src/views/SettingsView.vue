@@ -29,12 +29,16 @@ import NotificationSection from '@/components/settings/NotificationSection.vue'
 import PanelsSection from '@/components/settings/PanelsSection.vue'
 import PrivacySection from '@/components/settings/PrivacySection.vue'
 import { useSettingsStore } from '@/stores/settings'
+import { useUpdateStore } from '@/stores/update'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 
 const settings = useSettingsStore()
+const update = useUpdateStore()
 const win = getCurrentWindow()
 
 // 设置窗口：无边框透明壳（圆角跟随全局圆角），body 保持透明
 onMounted(() => {
+  void update.init(settings.prefs.autoDownloadUpdate)
   document.body.style.background = 'transparent'
   document.documentElement.style.background = 'transparent'
   document.body.style.minHeight = '100vh'
@@ -79,6 +83,18 @@ function close() {
     class="flex h-screen flex-col overflow-hidden bg-background"
     :style="{ borderRadius: windowRadius, clipPath: `inset(0 round ${windowRadius})` }"
   >
+    <AlertDialog v-model:open="update.dialogOpen">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{{ update.stage === 'ready' ? '更新已下载' : '发现新版本' }}</AlertDialogTitle>
+          <AlertDialogDescription>{{ update.stage === 'ready' ? `v${update.version} 已下载并校验完成，是否现在安装？安装时应用将退出并重新启动。` : `发现新版本 v${update.version}，是否现在下载安装包？下载完成后仍需确认安装。` }}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>稍后再说</AlertDialogCancel>
+          <AlertDialogAction @click="update.confirm()">{{ update.stage === 'ready' ? '现在安装' : '现在下载' }}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
     <!-- 自绘标题栏：空白区域可拖动移动窗口 -->
     <header
       data-tauri-drag-region

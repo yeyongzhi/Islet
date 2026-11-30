@@ -31,7 +31,7 @@ onBeforeUnmount(() => { generation++ })
 </script>
 <template>
   <ScrollArea v-if="paths.length" class="h-full min-h-0">
-    <div class="grid grid-cols-3 gap-2 p-1">
+    <div class="grid grid-cols-3 gap-2">
       <ContextMenu v-for="path in paths" :key="path">
         <ContextMenuTrigger as-child>
           <Button variant="ghost" class="aspect-square h-auto w-full overflow-hidden rounded-lg bg-muted p-0" :aria-label="`打开图片 ${path.split(/[\\/]/).pop()}`" @click="open(path)">

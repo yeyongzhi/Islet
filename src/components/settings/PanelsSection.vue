@@ -255,7 +255,7 @@ const detailMeta = computed(() => (detailId.value ? PANELS.find((p) => p.id === 
         class="flex flex-col gap-1 rounded-lg border border-border bg-card px-3 py-1"
       >
         <div
-          v-for="opt in detailOptions"
+          v-for="opt in detailOptions.filter(opt => detailId !== 'offwork' || (opt.key !== 'alternateBase' || optionValue('offwork', 'workMode', 'double') === 'alternate') && (!opt.key.startsWith('rest') || optionValue('offwork', 'workMode', 'double') === 'custom'))"
           :key="opt.key"
           class="flex items-center justify-between border-border/60 py-2.5 [&:not(:first-child)]:border-t"
         >
@@ -351,7 +351,7 @@ const detailMeta = computed(() => (detailId.value ? PANELS.find((p) => p.id === 
           <span class="min-w-0 flex-1 truncate text-sm" :class="row.enabled ? '' : 'text-muted-foreground'">
             {{ row.label }}
           </span>
-          <span class="shrink-0 text-xs text-muted-foreground">{{ row.enabled ? '展示中' : '已关闭' }}</span>
+          <span v-if="!row.enabled" class="shrink-0 text-xs text-muted-foreground">已关闭</span>
         </div>
       </div>
     </template>

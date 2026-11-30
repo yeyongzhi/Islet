@@ -465,7 +465,6 @@ watch(
 )
 
 onMounted(async () => {
-  if (import.meta.env.PROD) void invoke('check_and_install_update').catch(() => {})
   document.addEventListener('mouseout', handleWindowExit)
   // 岛悬浮窗：页面背景透明（窗口本身透明）
   document.body.style.background = 'transparent'

@@ -1,6 +1,9 @@
 export interface CurrentWeather {
   temperature: number
   weatherCode: number
+  windSpeed: number | null
+  humidity: number | null
+  precipitation: number | null
 }
 
 export interface DailyForecast {
@@ -8,12 +11,14 @@ export interface DailyForecast {
   weatherCode: number
   max: number
   min: number
+  precipitationProbability: number | null
 }
 
 export interface WeatherBundle {
   city: string
   current: CurrentWeather
   daily: DailyForecast[]
+  airQuality: { europeanAqi: number | null; pm25: number | null } | null
 }
 
 const WEATHER_TEXT: Record<number, string> = {
@@ -80,24 +85,36 @@ export async function searchCities(city: string): Promise<WeatherLocation[]> {
   }
   return geo.results ?? []
 }
+function finite(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 export async function fetchWeather(city: string, selected?: WeatherLocation | null): Promise<WeatherBundle> {
   const loc = selected ?? (await searchCities(city))[0]
   if (!loc) throw new Error(`未找到城市「${city}」`)
 
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}` +
-    '&current=temperature_2m,weather_code' +
-    '&daily=weather_code,temperature_2m_max,temperature_2m_min' +
+    '&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m,precipitation&wind_speed_unit=ms' +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max' +
     '&forecast_days=8&timezone=auto'
+  const airUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${loc.latitude}&longitude=${loc.longitude}&current=european_aqi,pm2_5&timezone=auto`
+  // 空气质量服务独立失败时，天气预报仍然可用。
+  const airRequest = fetch(airUrl, { signal: AbortSignal.timeout(8000) }).then(async res => {
+    if (!res.ok) return null
+    const air = await res.json() as { current?: { european_aqi?: number | null; pm2_5?: number | null } }
+    return { europeanAqi: finite(air.current?.european_aqi), pm25: finite(air.current?.pm2_5) }
+  }).catch(() => null)
   const res = await fetch(url)
   if (!res.ok) throw new Error('天气请求失败，请稍后重试')
   const d = (await res.json()) as {
-    current: { temperature_2m: number; weather_code: number }
+    current: { temperature_2m: number; weather_code: number; wind_speed_10m?: number | null; relative_humidity_2m?: number | null; precipitation?: number | null }
     daily: {
       time: string[]
       weather_code: number[]
       temperature_2m_max: number[]
       temperature_2m_min: number[]
+      precipitation_probability_max?: (number | null)[]
     }
   }
 
@@ -106,6 +123,7 @@ export async function fetchWeather(city: string, selected?: WeatherLocation | nu
     weatherCode: d.daily.weather_code[i]!,
     max: Math.round(d.daily.temperature_2m_max[i]!),
     min: Math.round(d.daily.temperature_2m_min[i]!),
+    precipitationProbability: finite(d.daily.precipitation_probability_max?.[i]),
   }))
 
   return {
@@ -113,7 +131,11 @@ export async function fetchWeather(city: string, selected?: WeatherLocation | nu
     current: {
       temperature: Math.round(d.current.temperature_2m),
       weatherCode: d.current.weather_code,
+      windSpeed: finite(d.current.wind_speed_10m),
+      humidity: finite(d.current.relative_humidity_2m),
+      precipitation: finite(d.current.precipitation),
     },
     daily,
+    airQuality: await airRequest,
   }
 }

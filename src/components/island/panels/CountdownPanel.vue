@@ -30,13 +30,13 @@ const icons = { calendar: 'calendar', gift: 'gift', heart: 'heart', star: 'star'
 <template>
   <!-- 倒数日：最近的目标日 + 其余列表 -->
   <div class="h-full gap-0  py-0 ">
-  <div class="flex h-full items-stretch gap-3 p-2">
+  <div class="flex h-full items-stretch gap-3">
     <ScrollArea class="min-h-0 min-w-0 flex-1"><div class="flex flex-col gap-1.5">
       <template v-if="entries.length">
         <div
           v-for="e in entries"
           :key="e.id"
-          class="flex items-center justify-between gap-2 border-b border-border px-2.5 py-1.5"
+          class="flex items-center justify-between gap-2 border-b border-border py-1.5"
         >
           <PanelDetailIcon :name="icons[e.icon]" />
           <span class="min-w-0 truncate text-sm text-foreground">{{ e.name }}</span>
