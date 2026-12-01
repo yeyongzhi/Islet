@@ -43,7 +43,7 @@ const summary = computed(() => {
       <div class="h-full min-h-0  ">
         <div class="flex h-full flex-col justify-between gap-1">
           <div class="flex min-h-0 flex-col items-start gap-0.5">
-            <PanelDetailIcon :name="weatherIcon(weather.data?.current.weatherCode ?? 0)" class="size-16" />
+            <PanelDetailIcon :name="weatherIcon(weather.data?.current.weatherCode ?? 0)" class="size-20" />
             <div>
               <p class="text-2xl font-semibold leading-7 tabular-nums">
                 {{ summary.temperature }}°

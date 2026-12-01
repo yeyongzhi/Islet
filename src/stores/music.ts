@@ -48,6 +48,7 @@ export const useMusicStore = defineStore('music', () => {
   })
   const currentLyric = computed(() => lyrics.value[currentLyricIndex.value]?.text ?? '')
   let lyricKey = ''
+  const lyricCache = new Map<string, LyricLine[]>()
   let lyricGeneration = 0
   let timer: number | undefined
   let lastTitle = ''
@@ -83,8 +84,11 @@ export const useMusicStore = defineStore('music', () => {
         const changed = key !== lastTrack
         const reported = Math.max(0, next.position_secs)
         const estimated = state.value ? currentPosition(now) : reported
-        // 播放器可能只偶尔更新时间轴；只有上报值变化时才校准。
-        positionBase = changed || lastReportedPosition === null || reported !== lastReportedPosition ? reported : estimated
+        // 播放状态切换时播放器的时间轴可能滞后，沿用当前进度，避免歌词倒跳。
+        const playbackChanged = !changed && state.value && next.playing !== state.value.playing
+        positionBase = playbackChanged && Math.abs(reported - estimated) < 2
+          ? estimated
+          : changed || lastReportedPosition === null || reported !== lastReportedPosition ? reported : estimated
         positionAt = now
         lastTrack = key
         lastReportedPosition = reported
@@ -96,17 +100,22 @@ export const useMusicStore = defineStore('music', () => {
       }
       state.value = next
       error.value = ''
-      const nextLyricKey = next?.netease_track_id ? `${next.player}:${next.netease_track_id}` : ''
+      const sameLyricTrack = next && lyricKey && lastTitle === JSON.stringify([next.player, next.title, next.artist, next.title_only])
+      const nextLyricKey = next?.netease_track_id ? `${next.player}:${next.netease_track_id}` : sameLyricTrack ? lyricKey : ''
       if (nextLyricKey !== lyricKey) {
         lyricKey = nextLyricKey
         const generation = ++lyricGeneration
-        lyrics.value = []
-        lyricStatus.value = nextLyricKey ? 'loading' : 'idle'
-        if (next?.netease_track_id) {
+        const cached = lyricCache.get(nextLyricKey)
+        lyrics.value = cached ?? []
+        lyricStatus.value = cached ? (cached.length ? 'ready' : 'unavailable') : nextLyricKey ? 'loading' : 'idle'
+        if (next?.netease_track_id && !cached) {
           invoke<string | null>('get_netease_lyrics', { trackId: next.netease_track_id })
             .then((lrc) => {
+              const parsed = lrc ? parseLyrics(lrc) : []
+              lyricCache.set(nextLyricKey, parsed)
+              if (lyricCache.size > 50) lyricCache.delete(lyricCache.keys().next().value!)
               if (generation !== lyricGeneration) return
-              lyrics.value = lrc ? parseLyrics(lrc) : []
+              lyrics.value = parsed
               lyricStatus.value = lyrics.value.length ? 'ready' : 'unavailable'
             })
             .catch(() => { if (generation === lyricGeneration) lyricStatus.value = 'unavailable' })

@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { invoke } from '@tauri-apps/api/core'
-import { Copy } from 'lucide-vue-next'
+import { ArrowLeftRight, Copy } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 type Unit = { id: string; label: string; factor: number; offset?: number }
@@ -22,7 +22,6 @@ const initialUnits = categories[category.value]!.units
 const from = ref(initialUnits.some(unit => unit.id === saved.from) ? saved.from! : initialUnits[0]!.id)
 const to = ref(initialUnits.some(unit => unit.id === saved.to) ? saved.to! : initialUnits[1]!.id)
 const value = ref('1')
-const precision = ref('10')
 const units = computed(() => categories[category.value]!.units)
 watch(category, () => { from.value = units.value[0]!.id; to.value = units.value[1]!.id })
 watch([category, from, to], () => { try { localStorage.setItem('islet:units', JSON.stringify({ category: category.value, from: from.value, to: to.value })) } catch { /* 不影响换算 */ } })
@@ -33,7 +32,7 @@ const result = computed(() => {
   const target = units.value.find(unit => unit.id === to.value)
   if (!Number.isFinite(number) || !source || !target) return '—'
   const converted = (number + (source.offset ?? 0)) * source.factor / target.factor - (target.offset ?? 0)
-  return Number.isFinite(converted) ? String(Number(converted.toPrecision(Number(precision.value)))) : '—'
+  return Number.isFinite(converted) ? String(Number(converted.toPrecision(10))) : '—'
 })
 function swap() { [from.value, to.value] = [to.value, from.value] }
 async function copyResult() { try { await invoke('write_clipboard', { text: result.value }); toast('结果已复制') } catch { toast.error('复制失败，请重试') } }
@@ -41,13 +40,37 @@ async function copyResult() { try { await invoke('write_clipboard', { text: resu
 
 <template>
   <div class="flex h-full min-h-0 flex-col justify-center gap-2">
-    <div class="flex items-center justify-end gap-2">
-      <div class="flex items-center gap-1"><Select v-model="precision"><SelectTrigger class="h-7 w-20 px-2 text-xs" aria-label="有效数字位数"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="n in [4, 6, 8, 10]" :key="n" :value="String(n)">{{ n }} 位</SelectItem></SelectGroup></SelectContent></Select><Select v-model="category"><SelectTrigger class="h-7 w-24 text-xs" aria-label="换算类别"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="(item, key) in categories" :key="key" :value="key">{{ item.label }}</SelectItem></SelectGroup></SelectContent></Select></div>
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-medium text-muted-foreground">选择换算类型</span>
+      <Select v-model="category">
+        <SelectTrigger size="compact" class="w-24" aria-label="换算类别"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectGroup><SelectItem v-for="(item, key) in categories" :key="key" :value="key">{{ item.label }}</SelectItem></SelectGroup></SelectContent>
+      </Select>
     </div>
+
     <div class="flex min-w-0 items-center gap-2">
-      <div class="flex min-w-0 flex-1 flex-col gap-1"><span class="text-xs text-muted-foreground">从</span><Input v-model="value" type="number" step="any" class="h-8 min-w-0 text-sm tabular-nums" aria-label="待换算数值" /><Select v-model="from"><SelectTrigger class="h-7 w-full text-xs" aria-label="原单位"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.label }}</SelectItem></SelectGroup></SelectContent></Select></div>
-      <Button variant="secondary" size="icon" class="size-8 shrink-0" aria-label="交换单位" @click="swap"><svg viewBox="0 0 24 24" class="size-4 text-primary" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h13l-3-3m3 3-3 3M20 16H7l3-3m-3 3 3 3" /></svg></Button>
-      <div class="flex min-w-0 flex-1 flex-col gap-1"><span class="text-xs text-muted-foreground">换算结果</span><div class="flex h-8 min-w-0 items-center rounded-md bg-muted"><output class="min-w-0 flex-1 truncate px-2 text-sm font-semibold tabular-nums" :title="result">{{ result }}</output><Button variant="ghost" size="icon" class="size-7 shrink-0" aria-label="复制换算结果" :disabled="result === '—'" @click="copyResult"><Copy class="size-4" /></Button></div><Select v-model="to"><SelectTrigger class="h-7 w-full text-xs" aria-label="目标单位"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.label }}</SelectItem></SelectGroup></SelectContent></Select></div>
+      <section class="flex min-w-0 flex-1 flex-col gap-1.5">
+        <span class="text-xs text-muted-foreground">输入数值</span>
+        <Input v-model="value" type="number" step="any" class="h-8 px-2 text-sm font-semibold tabular-nums" aria-label="待换算数值" />
+        <Select v-model="from">
+          <SelectTrigger size="compact" class="w-full" aria-label="原单位"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectGroup><SelectItem v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.label }}</SelectItem></SelectGroup></SelectContent>
+        </Select>
+      </section>
+
+      <Button variant="secondary" size="icon-sm" class="shrink-0" aria-label="交换单位" @click="swap"><ArrowLeftRight /></Button>
+
+      <section class="flex min-w-0 flex-1 flex-col gap-1.5">
+        <span class="text-xs text-muted-foreground">换算结果</span>
+        <div class="flex h-8 min-w-0 items-center rounded-md bg-muted">
+          <output class="min-w-0 flex-1 truncate px-2 text-sm font-semibold tabular-nums" :title="result">{{ result }}</output>
+          <Button variant="ghost" size="icon-xs" class="mr-1 shrink-0" aria-label="复制换算结果" :disabled="result === '—'" @click="copyResult"><Copy /></Button>
+        </div>
+        <Select v-model="to">
+          <SelectTrigger size="compact" class="w-full" aria-label="目标单位"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectGroup><SelectItem v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.label }}</SelectItem></SelectGroup></SelectContent>
+        </Select>
+      </section>
     </div>
   </div>
 </template>

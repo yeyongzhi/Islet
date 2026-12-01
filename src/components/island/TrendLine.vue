@@ -8,10 +8,17 @@ const data = computed<Point[]>(() => props.values.map((value, index) => ({ index
 const config = { value: { label: '近期变化', color: 'var(--primary)' } } satisfies ChartConfig
 </script>
 <template>
-  <ChartContainer v-if="data.length > 1" :config="config" class="h-5 min-h-5 w-full" role="img" :aria-label="`${label}，近期变化，按当前范围缩放`">
-    <VisXYContainer :data="data" :margin="{ top: 2, bottom: 2, left: 1, right: 1 }" :duration="300">
+  <ChartContainer v-if="data.length > 1" :config="config" class="trend-chart h-7 min-h-7 w-full rounded-md bg-muted/50 px-1" role="img" :aria-label="`${label}，近期变化，按当前范围缩放`">
+    <VisXYContainer :data="data" :margin="{ top: 5, bottom: 5, left: 2, right: 2 }" :duration="300">
       <VisLine :x="(d: Point) => d.index" :y="(d: Point) => d.value" color="var(--primary)" />
     </VisXYContainer>
   </ChartContainer>
   <span v-else class="text-xs text-muted-foreground">趋势采样中…</span>
 </template>
+
+<style scoped>
+.trend-chart :deep(path) { stroke-width: 1.5px; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-reduced-motion: reduce) {
+  .trend-chart :deep(path) { transition: none !important; }
+}
+</style>

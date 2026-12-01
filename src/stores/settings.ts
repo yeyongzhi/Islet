@@ -57,6 +57,7 @@ export interface Preferences {
   leaveDelay: number
   panelIndicatorStyle: PanelIndicatorStyle
   quickPanelSwitch: boolean
+  panelContentWheelSwitch: boolean
   hidePanelArrows: boolean
   rememberPanel: boolean
   lastPanel: PanelId
@@ -153,6 +154,7 @@ const DEFAULTS: Preferences = {
   leaveDelay: 0,
   panelIndicatorStyle: 'dots',
   quickPanelSwitch: false,
+  panelContentWheelSwitch: false,
   hidePanelArrows: false,
   rememberPanel: false,
   lastPanel: 'calendar',

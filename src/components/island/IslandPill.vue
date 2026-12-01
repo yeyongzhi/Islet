@@ -155,7 +155,7 @@ function metricIcon(id: CompactItem) {
               <RobotFace v-if="item.id === 'face'" class="size-8 shrink-0" />
               <PanelDetailIcon v-if="item.id === 'weather' && settings.prefs.compactWeatherIcon && weatherIconName" :name="weatherIconName" />
               <PanelDetailIcon v-if="metricIcon(item.id)" :name="metricIcon(item.id)!" />
-              <span v-if="item.id !== 'face'" class="truncate font-bold tabular-nums" :class="['time', 'date', 'weekday'].includes(item.id) ? 'text-base' : 'text-xs'">{{ itemText(item.id) }}</span>
+              <span v-if="item.id !== 'face'" class="truncate text-xs font-bold tabular-nums">{{ itemText(item.id) }}</span>
             </Button>
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -168,7 +168,7 @@ function metricIcon(id: CompactItem) {
           <RobotFace v-if="item.id === 'face'" class="size-8 shrink-0" />
           <PanelDetailIcon v-if="item.id === 'weather' && settings.prefs.compactWeatherIcon && weatherIconName" :name="weatherIconName" />
           <PanelDetailIcon v-if="metricIcon(item.id)" :name="metricIcon(item.id)!" />
-          <span v-if="item.id !== 'face'" class="truncate font-bold tabular-nums" :class="['time', 'date', 'weekday'].includes(item.id) ? 'text-base' : 'text-xs'" :title="itemTitle(item.id)">{{ itemText(item.id) }}</span>
+          <span v-if="item.id !== 'face'" class="truncate text-xs font-bold tabular-nums" :title="itemTitle(item.id)">{{ itemText(item.id) }}</span>
         </div>
       </template>
     </template>
@@ -176,7 +176,7 @@ function metricIcon(id: CompactItem) {
   <div v-else class="compact-pill flex h-full w-full flex-col items-center justify-center gap-2 px-1" aria-label="Islet 灵岛收起状态（侧边停靠）">
     <template v-for="id in settings.prefs.compactItems" :key="id">
       <RobotFace v-if="id === 'face'" class="size-8 shrink-0" />
-      <div v-else class="flex min-w-0 max-w-full items-center gap-1 tabular-nums" :class="['time', 'date', 'weekday'].includes(id) ? 'text-base font-bold' : 'text-xs font-semibold'">
+      <div v-else class="flex min-w-0 max-w-full items-center gap-1 text-xs font-semibold tabular-nums">
         <PanelDetailIcon v-if="id === 'weather' && settings.prefs.compactWeatherIcon && weatherIconName" :name="weatherIconName" />
         <PanelDetailIcon v-if="metricIcon(id)" :name="metricIcon(id)!" />
         <span class="truncate" :title="itemTitle(id)">{{ itemText(id) }}</span>

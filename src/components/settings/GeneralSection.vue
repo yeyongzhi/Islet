@@ -148,6 +148,7 @@ async function setAutoStart(enabled: boolean) {
         </Select>
       </div>
       <div class="flex items-center justify-between gap-3"><div><p class="text-sm">快捷切换面板</p><p class="text-xs text-muted-foreground">在面板顶部显示快捷选择入口</p></div><Switch :model-value="settings.prefs.quickPanelSwitch" aria-label="快捷切换面板" @update:model-value="v => settings.set('quickPanelSwitch', !!v)" /></div>
+      <div class="flex items-center justify-between gap-3"><div><p class="text-sm">面板内滚轮切换</p><p class="text-xs text-muted-foreground">在内容区滚轮切换；可滚动的列表、输入框和滑块保留自身操作</p></div><Switch :model-value="settings.prefs.panelContentWheelSwitch" aria-label="面板内滚轮切换" @update:model-value="v => settings.set('panelContentWheelSwitch', !!v)" /></div>
       <p class="text-xs text-muted-foreground">点击底部点位或文字可切换面板；在顶部或底部滚动鼠标滚轮也可切换。灵动岛获得焦点时，可按 Ctrl + 左右方向键切换；启用顶部快捷入口可从列表选择。</p>
       <div class="flex items-center justify-between gap-3"><div><p class="text-sm">隐藏两侧翻页按钮</p><p class="text-xs text-muted-foreground">隐藏后拓宽面板内容区，仍可通过底部导航切换面板</p></div><Switch :model-value="settings.prefs.hidePanelArrows" aria-label="隐藏两侧翻页按钮" @update:model-value="v => settings.set('hidePanelArrows', !!v)" /></div>
       <div class="flex items-center justify-between gap-3">

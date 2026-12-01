@@ -39,6 +39,12 @@ const settings = useSettingsStore()
 const panels = usePanelsStore()
 const transfer = useTransferStore()
 const notify = useNotifyStore()
+const compactNotificationParts = computed(() => {
+  const item = notify.current
+  if (!item || !['capsLock', 'numLock'].includes(item.kind)) return null
+  const match = item.text.match(/^(.*?)(已开启|已关闭)$/)
+  return match ? { label: match[1], state: match[2] } : null
+})
 
 /** 通知类型 → 图标 */
 const NOTIFY_ICONS: Record<string, Component> = {
@@ -535,7 +541,7 @@ onBeforeUnmount(() => {
           @pointerdown="beginDrag"
         >
           <RobotFace class="size-8 shrink-0" />
-          <div class="flex min-w-0 items-center justify-end gap-2">
+          <div class="flex min-w-0 items-center justify-end gap-1">
             <component
               :is="NOTIFY_ICONS[notify.current.kind]"
               class="size-4 shrink-0"
@@ -543,18 +549,19 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
             <span
-              class="min-w-0 truncate text-xs font-medium"
+              class="min-w-0 truncate text-[14px] font-medium"
               :title="notify.current.text"
               :class="notify.current.tone === 'warn' ? 'text-red-400' : 'text-foreground'"
             >
               <template v-if="notify.current.volume && !notify.current.volume.mute">
                 音量：<span :key="notify.current.volume.pct" class="volume-number">{{ notify.current.volume.pct }}</span>% 🔊
               </template>
+              <template v-else-if="compactNotificationParts">{{ compactNotificationParts.label }}<strong class="font-bold">{{ compactNotificationParts.state }}</strong></template>
               <template v-else>{{ notify.current.text }}</template>
             </span>
             <template v-if="notify.current.tone === 'warn'">
-              <Button variant="ghost" size="sm" class="h-7 shrink-0 px-1 text-xs" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
-              <Button variant="ghost" size="sm" class="h-7 shrink-0 px-1 text-xs" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
+              <Button variant="ghost" size="xs" class="shrink-0 px-1" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
+              <Button variant="ghost" size="xs" class="shrink-0 px-1" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
             </template>
           </div>
         </div>

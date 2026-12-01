@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onDeactivated, onActivated, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowDown, ArrowUp } from 'lucide-vue-next'
 import TrendLine from '@/components/island/TrendLine.vue'
@@ -43,13 +43,13 @@ watch(() => metrics.speed, next => {
     if (next.down_kbps !== null) downHistory.value = [...downHistory.value, next.down_kbps].slice(-30)
     if (next.up_kbps !== null) upHistory.value = [...upHistory.value, next.up_kbps].slice(-30)
 })
-onMounted(() => {
+onActivated(() => {
   if (props.preview) return
   void refreshConnection()
   metrics.acquireSpeed()
   connectionTimer = window.setInterval(refreshConnection, 5000)
 })
-onBeforeUnmount(() => { window.clearInterval(connectionTimer); if (!props.preview) metrics.releaseSpeed() })
+onDeactivated(() => { window.clearInterval(connectionTimer); if (!props.preview) metrics.releaseSpeed() })
 </script>
 
 <template>
@@ -64,7 +64,7 @@ onBeforeUnmount(() => { window.clearInterval(connectionTimer); if (!props.previe
           <p class="flex items-center gap-1 text-xs text-muted-foreground"><component :is="item.icon" class="size-4" aria-hidden="true" />{{ item.label }}</p>
           <p class="truncate text-base font-semibold tabular-nums">{{ formatSpeed(item.value) }}</p>
           <p v-if="speedFailed" class="truncate text-xs text-muted-foreground">{{ item.value == null ? '读取失败' : '更新失败 · 旧数据' }}</p>
-          <TrendLine v-else-if="item.history.length > 1" :values="[...item.history].reverse()" :label="`${item.label}速度`" />
+          <TrendLine v-else-if="item.history.length > 1" :values="item.history" :label="`${item.label}速度`" />
           <p v-else class="truncate text-xs text-muted-foreground">采样中…</p>
         </div>
       </div>

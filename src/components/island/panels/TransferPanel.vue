@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { Copy, Trash2 } from 'lucide-vue-next'
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onActivated, onDeactivated, ref } from 'vue'
 import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
 import { Badge } from '@/components/ui/badge'
 import { toast } from 'vue-sonner'
@@ -13,7 +13,7 @@ import { useTransferStore } from '@/stores/transfer'
 
 const transfer = useTransferStore()
 
-onMounted(() => transfer.loaded ? transfer.refreshMetadata() : transfer.load())
+onActivated(() => transfer.loaded ? transfer.refreshMetadata() : transfer.load())
 
 /** 拖入悬浮高亮：Tauri 原生拖放事件驱动 */
 const dragOver = ref(false)
@@ -24,6 +24,7 @@ const draggingAll = ref(false)
 let metadataTimer: number | undefined
 
 let unlistenDragDrop: (() => void) | undefined
+let activation = 0
 const MOVE_THRESHOLD = 6
 let pressX = 0
 let pressY = 0
@@ -77,18 +78,22 @@ function endPress() {
   window.removeEventListener('pointerup', endPress)
 }
 
-onBeforeUnmount(() => {
+onDeactivated(() => {
+  activation++
   unlistenDragDrop?.()
+  unlistenDragDrop = undefined
+  dragOver.value = false
   window.clearInterval(metadataTimer)
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerup', endPress)
 })
 
-onMounted(async () => {
+onActivated(async () => {
+  const currentActivation = ++activation
   metadataTimer = window.setInterval(() => { void transfer.refreshMetadata() }, 10000)
   // 岛窗口需接收系统文件拖入（Tauri 原生拖放事件，含真实路径）
   try {
-    unlistenDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
+    const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
       if (event.payload.type === 'enter' || event.payload.type === 'over') {
         dragOver.value = true
       } else if (event.payload.type === 'leave') {
@@ -98,6 +103,8 @@ onMounted(async () => {
         transfer.addPaths(event.payload.paths)
       }
     })
+    if (currentActivation !== activation) unlisten()
+    else unlistenDragDrop = unlisten
   } catch {
     // 非 Tauri 环境忽略
   }

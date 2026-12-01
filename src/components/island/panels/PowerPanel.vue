@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onDeactivated, onActivated, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { Progress } from '@/components/ui/progress'
 
@@ -23,8 +23,8 @@ const detail = computed(() => {
   if (!state.value.charging && seconds !== null && seconds > 0) return `预计剩余 ${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分钟`
   return state.value.ac === true ? '外接电源已连接' : '电源状态实时更新'
 })
-onMounted(() => { void refresh(); timer = window.setInterval(refresh, 10000) })
-onBeforeUnmount(() => window.clearInterval(timer))
+onActivated(() => { void refresh(); timer = window.setInterval(refresh, 10000) })
+onDeactivated(() => window.clearInterval(timer))
 </script>
 
 <template>

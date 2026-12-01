@@ -63,10 +63,10 @@ function dateLabel(date: string, index: number) {
             </div>
             <div class="mt-1 flex min-w-0 items-center justify-between gap-1 text-xs text-muted-foreground">
               <p class="min-w-0 truncate" :title="`${weatherText(weather.data.current.weatherCode)} · ${weather.data.city}`">{{ weatherText(weather.data.current.weatherCode) }} · {{ weather.data.city }}<span v-if="weather.showingOldCity"> · 上次城市</span><span v-else-if="weather.status === 'error'"> · 旧数据</span></p>
-              <p v-if="weather.updatedAt" class="shrink-0 whitespace-nowrap tabular-nums" :title="`更新时间：${new Date(weather.updatedAt).toLocaleString('zh-CN')}`">更新于 {{ new Date(weather.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</p>
+              <p v-if="weather.status === 'error'" class="shrink-0 whitespace-nowrap" role="status" :title="weather.errorMessage">更新失败</p>
+              <p v-else-if="weather.updatedAt" class="shrink-0 whitespace-nowrap tabular-nums" :title="`更新时间：${new Date(weather.updatedAt).toLocaleString('zh-CN')}`">更新于 {{ new Date(weather.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</p>
             </div>
             <p v-if="weather.showingOldCity" class="text-xs text-muted-foreground" role="status">{{ weather.status === 'loading' ? `正在查询 ${weather.requestedCity}` : `${weather.requestedCity} 查询失败` }}</p>
-            <Button v-if="weather.status === 'error'" size="sm" class="h-7 w-fit text-xs" @click="weather.load(true)">重试</Button>
             <div class="mt-auto grid grid-cols-2 gap-x-1 gap-y-1 rounded-md bg-muted/50 px-1.5 py-1.5 text-xs">
               <p class="flex min-w-0 items-center gap-1 text-muted-foreground"><Wind class="size-4 shrink-0" /><span class="sr-only">风速</span><span class="whitespace-nowrap text-foreground tabular-nums">{{ weather.data.current.windSpeed == null ? '—' : `${weather.data.current.windSpeed.toFixed(1)} m/s` }}</span></p>
               <p class="flex min-w-0 items-center gap-1 text-muted-foreground"><Droplets class="size-4 shrink-0" /><span class="sr-only">湿度</span><span class="whitespace-nowrap text-foreground tabular-nums">{{ weather.data.current.humidity == null ? '—' : `${Math.round(weather.data.current.humidity)}%` }}</span></p>

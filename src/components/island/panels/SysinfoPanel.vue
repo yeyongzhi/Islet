@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onDeactivated, onActivated, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import systemImage from '@/assets/panel-illustrations/sysinfo.png'
 import cpuImage from '@/assets/panel-illustrations/system-cpu.png'
@@ -39,11 +39,11 @@ async function poll() {
   }
 }
 
-onMounted(() => {
+onActivated(() => {
   poll()
   timer = window.setInterval(poll, 30000)
 })
-onBeforeUnmount(() => window.clearInterval(timer))
+onDeactivated(() => window.clearInterval(timer))
 
 const uptimeText = computed(() => {
   const seconds = info.value?.uptime_secs ?? 0

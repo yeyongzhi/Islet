@@ -1,39 +1,35 @@
-# Islet（灵岛）
+---
+layout: home
 
-**应用名：Islet**　**中文名称：灵岛**
+hero:
+  name: Islet（灵岛）
+  text: 重要信息，一眼可见
+  tagline: Windows 桌面灵动岛，让天气、音乐与常用工具随时触手可及。
+  image:
+    src: /islet-icon.png
+    alt: Islet 应用图标
+  actions:
+    - theme: brand
+      text: 安装灵岛
+      link: /install
+    - theme: alt
+      text: 开始使用
+      link: /usage
+    - theme: alt
+      text: 查看面板
+      link: /features
 
-Windows 桌面灵动岛与轻量信息工具，重要信息一眼可见。
+features:
+  - title: 信息一眼可见
+    details: 查看时间、日历、天气、网络和系统资源。
+  - title: 常用工具随手可用
+    details: 控制音乐和音量，使用剪贴板、中转站与单位换算。
+  - title: 工作与健康
+    details: 用番茄专注、下班倒计时和健康提醒安排日常节奏。
+  - title: 按你的习惯定制
+    details: 自由调整面板、停靠位置、外观与通知。
+---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
-<img :src="withBase('/islet-icon.png')" width="96" alt="Islet（灵岛）应用图标">
-
-## 它是什么
-
-Islet（灵岛）常驻于屏幕边缘，默认收起为黑色胶囊，显示当前时间（或番茄钟倒计时）与天气概要；鼠标悬停后自动展开为多面板信息站：
-
-- 日历与日期时间
-- 真实天气（今日 + 未来 6 天预报）
-- 本机音乐播放状态与控制
-- 番茄专注计时
-- 剪贴板历史
-- 喝水与上厕所计数
-
-支持拖动换位与四边停靠；鼠标移出面板后自动收起，不遮挡正常工作。
-
-## 适用场景
-
-- 希望随时瞥一眼时间、日程与天气的用户
-- 使用番茄工作法保持专注的用户
-- 需要剪贴板历史或轻量健康打卡的用户
-- 喜欢灵动岛交互形态的 Windows 用户
-
-## 快速开始
-
-前往 [安装说明](./install) 获取开发体验与安装包获取方式；日常使用见 [使用说明](./usage)。
-
-::: warning 提示
-当前版本（v0.1.0-beta.9）天气来自 Open-Meteo 免费接口；音乐面板依赖播放器的系统媒体控制支持。
+::: tip 使用条件
+Islet 当前处于 Beta 阶段。天气需要网络连接；音乐控制依赖播放器提供系统媒体控制信息。具体行为以已安装版本为准。
 :::

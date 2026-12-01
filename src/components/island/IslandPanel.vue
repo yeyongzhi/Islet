@@ -1,7 +1,8 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core'
 import { emit as emitEvent } from '@tauri-apps/api/event'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Component } from 'vue'
+import { panelBoundaryKey } from '@/lib/panelBoundary'
 import { ChevronLeft, ChevronRight, Pin, PinOff, Settings } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import {
@@ -77,6 +78,18 @@ const props = defineProps<{ pinned: boolean; open: boolean; notification: Notify
 const emit = defineEmits<{ drag: [event: PointerEvent]; togglePin: [] }>()
 
 const indicatorArea = ref<InstanceType<typeof ScrollArea> | null>(null)
+const panelRoot = ref<HTMLElement | null>(null)
+provide(panelBoundaryKey, panelRoot)
+const panelMenuTrigger = ref<InstanceType<typeof Button> | null>(null)
+const panelMenuHeight = ref(120)
+function updatePanelMenuHeight(open: boolean) {
+  if (!open) return
+  const trigger = panelMenuTrigger.value?.$el as HTMLElement | undefined
+  if (!trigger || !panelRoot.value) return
+  const bounds = trigger.getBoundingClientRect()
+  const panelBounds = panelRoot.value.getBoundingClientRect()
+  panelMenuHeight.value = Math.max(0, Math.min(192, panelBounds.bottom - bounds.bottom - 20))
+}
 watch(() => [panels.activeId, panels.visiblePanels.map((panel) => panel.id).join(','), settings.prefs.panelIndicatorStyle, props.open] as const, async () => {
   await nextTick()
   const root = indicatorArea.value?.$el as HTMLElement | undefined
@@ -119,6 +132,17 @@ function handleWheel(event: WheelEvent) {
   else panels.prev()
 }
 
+function handleContentWheel(event: WheelEvent) {
+  if (!settings.prefs.panelContentWheelSwitch || !props.open || props.previewId) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="combobox"], [role="listbox"], [role="menu"]')) return
+  if (Math.abs(event.deltaY) < 4 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+  const viewport = target?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')
+  if (viewport && viewport.scrollHeight > viewport.clientHeight + 1) return
+  event.preventDefault()
+  handleWheel(event)
+}
+
 function openSettings() {
   invoke('open_settings').catch(() => {
     // 浏览器开发环境无此命令
@@ -140,6 +164,7 @@ async function hideIsland() {
 <template>
   <!-- 展开面板壳层：三行严格划分（顶部栏 / 内容区 / 指示点），内容区禁止溢出 -->
   <div
+    ref="panelRoot"
     class="relative isolate grid h-full w-full select-none grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-2 text-foreground"
     aria-label="Islet 灵岛展开面板"
   >
@@ -160,18 +185,18 @@ async function hideIsland() {
         </div>
       </div>
       <div v-if="notification?.tone === 'warn'" class="absolute right-[4.5rem] flex items-center gap-1">
-        <Button variant="ghost" size="sm" class="h-7 px-1 text-xs" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
-        <Button variant="ghost" size="sm" class="h-7 px-1 text-xs" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
+        <Button variant="ghost" size="xs" class="px-1" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
+        <Button variant="ghost" size="xs" class="px-1" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
       </div>
-      <DropdownMenu v-if="settings.prefs.quickPanelSwitch">
+      <DropdownMenu v-if="settings.prefs.quickPanelSwitch" @update:open="updatePanelMenuHeight">
         <DropdownMenuTrigger as-child>
-          <Button variant="ghost" class="absolute left-0 top-0 h-8 max-w-[6.25rem] justify-start gap-1 px-1 text-xs font-semibold" :aria-label="`选择面板，当前：${activePanel?.label ?? '面板'}`" @pointerdown.stop>
+          <Button ref="panelMenuTrigger" variant="ghost" class="absolute left-0 top-0 h-8 max-w-[6.25rem] justify-start gap-1 px-1 text-xs font-semibold" :aria-label="`选择面板，当前：${activePanel?.label ?? '面板'}`" @pointerdown.stop>
             <PanelIllustration v-if="activePanel" :id="activePanel.id" class="size-4 shrink-0 object-contain" />
             <span class="truncate">{{ activePanel?.label }}</span>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" class="w-44 overflow-hidden">
-          <ScrollArea class="max-h-[min(12rem,calc(var(--reka-dropdown-menu-content-available-height)-0.5rem))] [&_[data-slot=scroll-area-viewport]]:max-h-[min(12rem,calc(var(--reka-dropdown-menu-content-available-height)-0.5rem))]">
+        <DropdownMenuContent align="start" side="bottom" :avoid-collisions="false" class="w-44 overflow-hidden">
+          <ScrollArea class="max-h-[var(--panel-menu-height)] [&_[data-slot=scroll-area-viewport]]:max-h-[var(--panel-menu-height)]" :style="{ '--panel-menu-height': `${panelMenuHeight}px` }">
             <DropdownMenuItem v-for="panel in panels.visiblePanels" :key="panel.id" @select="panels.select(panel.id)">
               <PanelIllustration :id="panel.id" class="size-4 object-contain" />
               {{ panel.label }}<span v-if="settings.prefs.favoritePanels.includes(panel.id)" aria-label="已收藏">★</span><span v-if="panels.activeId === panel.id" class="ml-auto">✓</span>
@@ -225,9 +250,11 @@ async function hideIsland() {
 
     <!-- 内容区统一从顶部铺满；左右保留翻页操作区，面板内部不要再添加整体外边距。 -->
     <div class="relative z-10 min-h-0 overflow-hidden">
-      <div class="absolute inset-y-0" :class="settings.prefs.hidePanelArrows ? 'inset-x-2' : 'inset-x-6'">
+      <div class="panel-content absolute inset-y-0" :class="settings.prefs.hidePanelArrows ? 'inset-x-2' : 'inset-x-6'" @wheel="handleContentWheel">
         <Transition name="panel" mode="out-in">
-          <component :is="PANEL_COMPONENTS[previewId ?? panels.activeId]" v-if="(open || renderContent) && (previewId || panels.visiblePanels.length)" :key="previewId ?? panels.activeId" class="h-full w-full min-h-0 min-w-0" />
+          <KeepAlive>
+            <component :is="PANEL_COMPONENTS[previewId ?? panels.activeId]" v-if="(open || renderContent) && (previewId || panels.visiblePanels.length)" :key="previewId ?? panels.activeId" class="h-full w-full min-h-0 min-w-0" />
+          </KeepAlive>
         </Transition>
       </div>
 
@@ -292,6 +319,12 @@ async function hideIsland() {
 </template>
 
 <style scoped>
+.panel-content :deep([data-slot='button']) {
+  transition: transform 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+.panel-content :deep([data-slot='button']:active:not(:disabled)) {
+  transform: scale(0.96);
+}
 .panel-enter-active,
 .panel-leave-active {
   transition:
@@ -300,7 +333,9 @@ async function hideIsland() {
 }
 @media (prefers-reduced-motion: reduce) {
   .panel-enter-active,
-  .panel-leave-active { transition: none; }
+  .panel-leave-active,
+  .panel-content :deep([data-slot='button']) { transition: none; }
+  .panel-content :deep([data-slot='button']:active:not(:disabled)) { transform: none; }
 }
 .panel-enter-from,
 .panel-leave-to {

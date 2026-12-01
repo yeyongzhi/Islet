@@ -139,6 +139,7 @@ export const PANEL_OPTIONS: Record<PanelId, PanelOptionDef[]> = {
     { key: 'endTime', label: '下班时间', type: 'select', default: '18:00', options: TIME_OPTIONS },
     { key: 'payday', label: '发薪日（每月几号）', type: 'select', default: '10', options: Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 号` })) },
     { key: 'joinDate', label: '入职日期（算工龄）', type: 'date', default: '' },
+    { key: 'startTime', label: '上班时间', type: 'select', default: '09:00', options: TIME_OPTIONS },
     { key: 'workMode', label: '工作模式', type: 'select', default: 'double', options: [{ value: 'double', label: '双休' }, { value: 'single', label: '单休' }, { value: 'alternate', label: '大小周' }, { value: 'custom', label: '自定义' }] },
     { key: 'alternateBase', label: '大小周基准（2026-11-23 当周）', type: 'select', default: 'double', options: [{ value: 'double', label: '双休' }, { value: 'single', label: '单休' }] },
     { key: 'rest1', label: '周一休息', type: 'switch', default: false },

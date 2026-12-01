@@ -20,17 +20,17 @@ Beta 通过 GitHub Release 提供 Windows x64 NSIS 安装程序：
 ```bash
 # 克隆仓库后，在项目根目录执行
 pnpm install
-pnpm tauri dev
+pnpm exec tauri dev
 ```
 
 ## 构建 Windows 安装包
 
 ```bash
-pnpm tauri build
+pnpm exec tauri build
 ```
 
 产物位于 `src-tauri/target/release/bundle/nsis/`。
 
 ## 首次启动
 
-应用启动后自动固定在屏幕顶部居中；关闭主界面不会退出程序，请通过系统托盘或展开面板右上角设置菜单退出。
+首次启动后，灵岛显示在屏幕边缘；悬停展开后，可从右上角菜单打开设置或退出，也可通过系统托盘操作。已保存的位置和外观设置会影响后续启动。
