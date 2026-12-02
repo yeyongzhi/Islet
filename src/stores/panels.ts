@@ -1,6 +1,13 @@
 import {
   BatteryCharging,
   Briefcase,
+  Calculator,
+  Globe2,
+  TextQuote,
+  TimerReset,
+  QrCode,
+  BellRing,
+  SlidersHorizontal,
   CalendarDays,
   CalendarX2,
   ClipboardList,
@@ -51,6 +58,13 @@ export type PanelId =
   | 'volume'
   | 'power'
   | 'units'
+  | 'calculator'
+  | 'worldClock'
+  | 'snippets'
+  | 'stopwatch'
+  | 'qrCode'
+  | 'notificationHistory'
+  | 'windowsControls'
 
 export type PanelCategory = '信息' | '工具' | '健康'
 
@@ -92,6 +106,13 @@ export const PANELS: PanelMeta[] = [
   { id: 'gallery', label: '相册', icon: Images, category: '工具', desc: '浏览本机图片' },
   { id: 'quickstart', label: '快速启动', icon: Rocket, category: '工具', desc: '常用应用/网址一键打开' },
   { id: 'units', label: '单位换算', icon: Ruler, category: '工具', desc: '长度、重量、温度等常用单位换算' },
+  { id: 'calculator', label: '计算器', icon: Calculator, category: '工具', desc: '加减乘除，支持小数和键盘输入' },
+  { id: 'worldClock', label: '世界时钟', icon: Globe2, category: '工具', desc: '多个城市的实时时间、时差与跨日状态' },
+  { id: 'snippets', label: '快捷文本', icon: TextQuote, category: '工具', desc: '保存并复制常用文本' },
+  { id: 'stopwatch', label: '秒表', icon: TimerReset, category: '工具', desc: '正向计时、暂停与分段' },
+  { id: 'qrCode', label: '二维码', icon: QrCode, category: '工具', desc: '在本机将链接或文字生成二维码' },
+  { id: 'notificationHistory', label: '通知回顾', icon: BellRing, category: '工具', desc: '查看最近显示的灵岛通知' },
+  { id: 'windowsControls', label: '快捷控制', icon: SlidersHorizontal, category: '工具', desc: '锁屏并打开常用 Windows 设置' },
   { id: 'offwork', label: '下班倒计时', icon: Briefcase, category: '工具', desc: '下班/发薪日/工龄，可自定义' },
   { id: 'sysinfo', label: '系统信息', icon: Cpu, category: '工具', desc: '开机时长与电池状态' },
   { id: 'timer', label: '倒计时器', icon: Timer, category: '工具', desc: '自定义计时、暂停与结束提醒' },
@@ -103,9 +124,11 @@ export const PANELS: PanelMeta[] = [
   { id: 'eyecare', label: '护眼提醒', icon: Eye, category: '健康', desc: '20-20-20 法则定时提醒' },
 ]
 
-const TIME_OPTIONS = ['17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'].map(
-  (t) => ({ value: t, label: t }),
-)
+const TIME_OPTIONS = Array.from({ length: 49 }, (_, slot) => {
+  const hours = String(Math.floor(slot / 2)).padStart(2, '0')
+  const time = `${hours}:${slot % 2 === 0 ? '00' : '30'}`
+  return { value: time, label: time }
+})
 
 const MINUTE_OPTIONS = (minutes: number[]) =>
   minutes.map((m) => ({ value: String(m), label: `${m} 分钟` }))
@@ -131,15 +154,22 @@ export const PANEL_OPTIONS: Record<PanelId, PanelOptionDef[]> = {
   transfer: [],
   quickstart: [],
   units: [],
+  calculator: [],
+  worldClock: [],
+  snippets: [],
+  stopwatch: [],
+  qrCode: [],
+  notificationHistory: [],
+  windowsControls: [],
   gallery: [],
   timer: [],
   volume: [],
   power: [],
   offwork: [
+    { key: 'startTime', label: '上班时间', type: 'select', default: '09:00', options: TIME_OPTIONS },
     { key: 'endTime', label: '下班时间', type: 'select', default: '18:00', options: TIME_OPTIONS },
     { key: 'payday', label: '发薪日（每月几号）', type: 'select', default: '10', options: Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 号` })) },
     { key: 'joinDate', label: '入职日期（算工龄）', type: 'date', default: '' },
-    { key: 'startTime', label: '上班时间', type: 'select', default: '09:00', options: TIME_OPTIONS },
     { key: 'workMode', label: '工作模式', type: 'select', default: 'double', options: [{ value: 'double', label: '双休' }, { value: 'single', label: '单休' }, { value: 'alternate', label: '大小周' }, { value: 'custom', label: '自定义' }] },
     { key: 'alternateBase', label: '大小周基准（2026-11-23 当周）', type: 'select', default: 'double', options: [{ value: 'double', label: '双休' }, { value: 'single', label: '单休' }] },
     { key: 'rest1', label: '周一休息', type: 'switch', default: false },

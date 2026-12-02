@@ -1,7 +1,6 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core'
-import { emit as emitEvent } from '@tauri-apps/api/event'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Component } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, type Component } from 'vue'
 import { panelBoundaryKey } from '@/lib/panelBoundary'
 import { ChevronLeft, ChevronRight, Pin, PinOff, Settings } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
@@ -35,10 +34,17 @@ const TimerPanel = defineAsyncComponent(() => import('./panels/TimerPanel.vue'))
 const VolumePanel = defineAsyncComponent(() => import('./panels/VolumePanel.vue'))
 const PowerPanel = defineAsyncComponent(() => import('./panels/PowerPanel.vue'))
 const UnitsPanel = defineAsyncComponent(() => import('./panels/UnitsPanel.vue'))
+const CalculatorPanel = defineAsyncComponent(() => import('./panels/CalculatorPanel.vue'))
+const WorldClockPanel = defineAsyncComponent(() => import('./panels/WorldClockPanel.vue'))
+const SnippetsPanel = defineAsyncComponent(() => import('./panels/SnippetsPanel.vue'))
+const StopwatchPanel = defineAsyncComponent(() => import('./panels/StopwatchPanel.vue'))
+const QrCodePanel = defineAsyncComponent(() => import('./panels/QrCodePanel.vue'))
+const NotificationHistoryPanel = defineAsyncComponent(() => import('./panels/NotificationHistoryPanel.vue'))
+const WindowsControlsPanel = defineAsyncComponent(() => import('./panels/WindowsControlsPanel.vue'))
 import PanelIllustration from '@/components/island/PanelIllustration.vue'
 import { PANELS, usePanelsStore, type PanelId } from '@/stores/panels'
 import { useIslandStore } from '@/stores/island'
-import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { useSettingsStore } from '@/stores/settings'
 import { useNotifyStore, type NotifyItem } from '@/stores/notify'
 
@@ -53,6 +59,13 @@ const PANEL_COMPONENTS: Record<PanelId, Component> = {
   volume: VolumePanel,
   power: PowerPanel,
   units: UnitsPanel,
+  calculator: CalculatorPanel,
+  worldClock: WorldClockPanel,
+  snippets: SnippetsPanel,
+  stopwatch: StopwatchPanel,
+  qrCode: QrCodePanel,
+  notificationHistory: NotificationHistoryPanel,
+  windowsControls: WindowsControlsPanel,
   calendar: CalendarPanel,
   clock: ClockPanel,
   progress: ProgressPanel,
@@ -77,7 +90,13 @@ const PANEL_COMPONENTS: Record<PanelId, Component> = {
 const props = defineProps<{ pinned: boolean; open: boolean; notification: NotifyItem | null; notificationIcon?: Component; previewId?: PanelId; renderContent?: boolean }>()
 const emit = defineEmits<{ drag: [event: PointerEvent]; togglePin: [] }>()
 
-const indicatorArea = ref<InstanceType<typeof ScrollArea> | null>(null)
+const MAX_INDICATOR_DOTS = 13
+const indicatorPanels = computed(() => {
+  const visible = panels.visiblePanels
+  const lastStart = Math.max(0, visible.length - MAX_INDICATOR_DOTS)
+  const start = Math.min(lastStart, Math.max(0, panels.index - Math.floor(MAX_INDICATOR_DOTS / 2)))
+  return visible.slice(start, start + MAX_INDICATOR_DOTS)
+})
 const panelRoot = ref<HTMLElement | null>(null)
 provide(panelBoundaryKey, panelRoot)
 const panelMenuTrigger = ref<InstanceType<typeof Button> | null>(null)
@@ -90,18 +109,6 @@ function updatePanelMenuHeight(open: boolean) {
   const panelBounds = panelRoot.value.getBoundingClientRect()
   panelMenuHeight.value = Math.max(0, Math.min(192, panelBounds.bottom - bounds.bottom - 20))
 }
-watch(() => [panels.activeId, panels.visiblePanels.map((panel) => panel.id).join(','), settings.prefs.panelIndicatorStyle, props.open] as const, async () => {
-  await nextTick()
-  const root = indicatorArea.value?.$el as HTMLElement | undefined
-  const viewport = root?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
-  const active = root?.querySelector<HTMLElement>('[data-active="true"]')
-  if (!viewport || !active) return
-  const viewportRect = viewport.getBoundingClientRect()
-  const activeRect = active.getBoundingClientRect()
-  const offset = activeRect.left - viewportRect.left - (viewportRect.width - activeRect.width) / 2
-  viewport.scrollTo({ left: viewport.scrollLeft + offset, behavior: 'smooth' })
-}, { immediate: true })
-
 const activePanel = computed(() => PANELS.find((panel) => panel.id === (props.previewId ?? panels.activeId)))
 
 const notificationText = computed(() => {
@@ -156,8 +163,7 @@ function quitApp() {
 }
 
 async function hideIsland() {
-  await emitEvent('island://manual-hide')
-  await invoke('set_island_visible', { visible: false })
+  await invoke('set_all_islands_visible', { visible: false })
 }
 </script>
 
@@ -294,16 +300,15 @@ async function hideIsland() {
 
     <!-- 底部指示点（滚轮可切换面板） -->
     <div
-      class="relative z-10 flex shrink-0 items-center justify-center pt-1"
+      class="relative z-10 flex shrink-0 items-center justify-center px-4 pt-1"
       @wheel="handleWheel"
     >
-      <ScrollArea v-if="settings.prefs.panelIndicatorStyle === 'dots'" ref="indicatorArea" class="min-w-0 max-w-[calc(100%-4rem)]"><div class="flex w-max items-center justify-center">
-        <Button v-for="p in panels.visiblePanels" :key="p.id"
+      <div v-if="settings.prefs.panelIndicatorStyle === 'dots'" class="flex items-center justify-center">
+        <Button v-for="p in indicatorPanels" :key="p.id"
           variant="ghost"
           size="icon"
           class="size-4 shrink-0 hover:bg-transparent"
           :aria-label="p.label"
-          :data-active="panels.activeId === p.id"
           :aria-current="panels.activeId === p.id ? 'true' : undefined"
           @click="panels.select(p.id)"
         >
@@ -312,7 +317,7 @@ async function hideIsland() {
             :class="panels.activeId === p.id ? 'h-1.5 w-4 bg-foreground' : 'size-1.5 bg-muted-foreground/40 hover:bg-muted-foreground/70'"
           />
         </Button>
-      </div><ScrollBar orientation="horizontal" class="invisible pointer-events-none" /></ScrollArea>
+      </div>
       <DropdownMenu v-if="settings.prefs.panelIndicatorStyle === 'text'"><DropdownMenuTrigger as-child><Button variant="ghost" class="h-5 px-2 text-xs font-medium" aria-label="选择面板">{{ panels.visiblePanels.find((p) => p.id === panels.activeId)?.label }}<span class="ml-1 font-normal text-muted-foreground">{{ panels.index + 1 }} / {{ panels.visiblePanels.length }}</span></Button></DropdownMenuTrigger><DropdownMenuContent align="center" class="max-h-48 overflow-y-auto"><DropdownMenuItem v-for="panel in panels.visiblePanels" :key="panel.id" @select="panels.select(panel.id)"><PanelIllustration :id="panel.id" class="size-4 object-contain" />{{ panel.label }}<span v-if="panels.activeId === panel.id" class="ml-auto">✓</span></DropdownMenuItem></DropdownMenuContent></DropdownMenu>
     </div>
   </div>

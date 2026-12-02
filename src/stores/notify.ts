@@ -68,7 +68,7 @@ export const useNotifyStore = defineStore('notify', () => {
   /** 面板已展开时的浮层通知 */
   const overlay = ref<NotifyItem | null>(null)
   const fullscreen = ref(false)
-  const history = ref<Array<{ kind: NotifyKind; time: number }>>([])
+  const history = ref<Array<{ kind: NotifyKind; time: number; text: string }>>([])
 
   /** 侧边停靠时通知临时气泡的尺寸 */
   const SIDE_BUBBLE = { w: 220, h: 64 }
@@ -80,10 +80,13 @@ export const useNotifyStore = defineStore('notify', () => {
   let pending: Array<{ item: NotifyItem; time: number }> = []
   let unlisteners: Array<() => void> = []
   let started = false
+  let mirrorOnly = false
   let diskTimer: number | undefined
   const snoozeTimers = new Set<number>()
 
-  function publishHistory() { emit('notification://history', history.value).catch(() => {}) }
+  function publishHistory() {
+    emit('notification://history', history.value.map(({ kind, time }) => ({ kind, time }))).catch(() => {})
+  }
 
   function allowed(kind: NotifyKind) {
     return settings.prefs.notifyEnabled && (settings.prefs as unknown as Record<string, boolean>)[PREF_KEYS[kind]]
@@ -100,12 +103,10 @@ export const useNotifyStore = defineStore('notify', () => {
 
   /** 同类型状态合并；警告优先，普通通知等待警告结束。 */
   function enqueue(item: NotifyItem) {
-    if (!permitted(item)) return
-    if (settings.prefs.notifyHistoryEnabled && item.kind !== 'clipboard') {
-      const now = Date.now()
-      history.value = [{ kind: item.kind, time: now }, ...history.value.filter((entry) => entry.kind !== item.kind || now - entry.time > 60000)].slice(0, 50)
-      publishHistory()
+    if (!mirrorOnly && settings.prefs.showOnAllMonitors && allowed(item.kind)) {
+      emit('notification://mirror', item).catch(() => {})
     }
+    if (!permitted(item)) return
     const active = current.value ?? overlay.value
     if (active?.kind === item.kind) {
       pending = pending.filter((entry) => entry.item.kind !== item.kind)
@@ -136,6 +137,11 @@ export const useNotifyStore = defineStore('notify', () => {
   }
 
   function display(item: NotifyItem) {
+    if (settings.prefs.notifyHistoryEnabled && item.kind !== 'clipboard') {
+      const time = Date.now()
+      history.value = [{ kind: item.kind, time, text: item.text }, ...history.value.filter(entry => entry.kind !== item.kind || time - entry.time > 60000)].slice(0, 50)
+      if (!mirrorOnly) publishHistory()
+    }
     if (island.expanded && !expandedByNotify) showOverlay(item)
     else showCurrent(item)
   }
@@ -157,7 +163,7 @@ export const useNotifyStore = defineStore('notify', () => {
     current.value = item
     // 侧边竖条放不下文字：首次展示时临时变横向小气泡
     const edge = settings.prefs.islandEdge
-    if ((edge === 'left' || edge === 'right') && !expandedByNotify) {
+    if ((edge === 'left' || edge === 'right') && !settings.prefs.compactLyricsEnabled && !expandedByNotify) {
       expandedByNotify = true
       island.setExpanded(true, SIDE_BUBBLE)
     }
@@ -210,12 +216,17 @@ export const useNotifyStore = defineStore('notify', () => {
     return single.length > max ? `${single.slice(0, max)}…` : single
   }
 
-  async function start() {
+  async function start(mirror = false) {
     if (started) return
     started = true
-    unlisteners.push(await listen('notification://request-history', publishHistory))
-    unlisteners.push(await listen('notification://clear-history', () => { history.value = []; publishHistory() }))
-    watch(() => settings.prefs.notifyHistoryEnabled, (enabled) => { if (!enabled) { history.value = []; publishHistory() } })
+    mirrorOnly = mirror
+    if (!mirrorOnly) unlisteners.push(await listen('notification://request-history', publishHistory))
+    unlisteners.push(await listen('notification://clear-history', () => { history.value = []; if (!mirrorOnly) publishHistory() }))
+    watch(() => settings.prefs.notifyHistoryEnabled, (enabled) => { if (!enabled) { history.value = []; if (!mirrorOnly) publishHistory() } })
+    if (mirrorOnly) {
+      unlisteners.push(await listen<NotifyItem>('notification://mirror', event => enqueue(event.payload)))
+      return
+    }
 
     let lowDisks = new Set<string>()
     const checkDisks = async () => {

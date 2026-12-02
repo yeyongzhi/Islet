@@ -167,12 +167,12 @@ function close() {
       </nav>
 
       <div class="min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-card">
-        <ScrollArea class="h-full">
+        <PanelsSection v-if="active === 'panels'" />
+        <ScrollArea v-else class="h-full">
           <div class="px-6 py-5">
             <GeneralSection v-if="active === 'general'" />
             <AppearanceSection v-else-if="active === 'appearance'" />
             <IslandSection v-else-if="active === 'island'" />
-            <PanelsSection v-else-if="active === 'panels'" />
             <NotificationSection v-else-if="active === 'notify'" />
             <PrivacySection v-else-if="active === 'privacy'" />
             <DataSection v-else-if="active === 'data'" />

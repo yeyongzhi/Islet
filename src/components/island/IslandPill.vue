@@ -1,8 +1,8 @@
 <script lang="ts" setup>
-import { Timer } from 'lucide-vue-next'
+import { Music, Timer } from 'lucide-vue-next'
 import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { compactLayout, compactWidth } from '@/lib/compactLayout'
+import { compactLayout, compactWidth, type CompactLyricLayout } from '@/lib/compactLayout'
 import { invoke } from '@tauri-apps/api/core'
 import RobotFace from '@/components/island/RobotFace.vue'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ import { COMPACT_ITEMS, useSettingsStore, type CompactItem } from '@/stores/sett
 import { useWeatherStore } from '@/stores/weather'
 import { useCompactMetricsStore } from '@/stores/compactMetrics'
 import { useHealthStore } from '@/stores/health'
+import { useMusicStore } from '@/stores/music'
 
 const island = useIslandStore()
 const pomodoro = usePomodoroStore()
@@ -21,10 +22,18 @@ const settings = useSettingsStore()
 const weather = useWeatherStore()
 const metrics = useCompactMetricsStore()
 const health = useHealthStore()
-const props = defineProps<{ editMode?: boolean; selectedItem?: CompactItem | null; previewItems?: CompactItem[]; previewPositions?: Partial<Record<CompactItem, number>> }>()
-const emit = defineEmits<{ dragStart: [id: CompactItem, event: PointerEvent]; select: [id: CompactItem | null]; move: [id: CompactItem, direction: number]; align: [id: CompactItem, alignment: 'left' | 'center' | 'right'] }>()
+const music = useMusicStore()
+const props = defineProps<{ editMode?: boolean; hideLyricsCenter?: boolean; selectedItem?: CompactItem | null; previewItems?: CompactItem[]; previewPositions?: Partial<Record<CompactItem, number>> }>()
+const emit = defineEmits<{ dragStart: [id: CompactItem, event: PointerEvent]; select: [id: CompactItem | null]; move: [id: CompactItem, direction: number]; align: [id: CompactItem, alignment: 'left' | 'center' | 'right']; lyricLayout: [layout: CompactLyricLayout] }>()
 function label(id: CompactItem) { return COMPACT_ITEMS.find(item => item.id === id)!.label }
-const enabled = computed(() => new Set(settings.prefs.compactItems))
+const lyricSides = computed(() => [settings.prefs.compactLyricsSides.left, settings.prefs.compactLyricsSides.right] as const)
+const enabled = computed(() => new Set(settings.prefs.compactLyricsEnabled ? lyricSides.value : settings.prefs.compactItems))
+const lyricText = computed(() => props.editMode
+  ? '晚风吹过亮着灯的街道，沿着熟悉的路慢慢走，直到远处的灯火和星光连成一片'
+  : music.currentLyric || music.state?.title || '未播放音乐')
+watch(() => settings.prefs.compactLyricsEnabled, enabled => {
+  if (enabled && !props.editMode) music.startPolling()
+}, { immediate: true })
 const displayedItems = computed(() => props.previewItems ?? settings.prefs.compactItems)
 const layoutWidth = computed(() => compactWidth(displayedItems.value, settings.prefs))
 const layout = computed(() => compactLayout(displayedItems.value, props.previewPositions ?? settings.prefs.compactPositions ?? {}, settings.prefs))
@@ -119,6 +128,29 @@ function itemText(id: string) {
 const isDockedSide = computed(
   () => settings.prefs.islandEdge === 'left' || settings.prefs.islandEdge === 'right',
 )
+const lyricRow = ref<HTMLElement | null>(null)
+const lyricCenter = ref<HTMLElement | null>(null)
+
+function reportLyricLayout() {
+  const row = lyricRow.value
+  const center = lyricCenter.value
+  if (!row || !center || isDockedSide.value || !row.offsetWidth) return
+  emit('lyricLayout', {
+    width: row.offsetWidth,
+    centerLeft: center.offsetLeft,
+    centerRight: row.offsetWidth - center.offsetLeft - center.offsetWidth,
+  })
+}
+
+watch([lyricRow, lyricCenter], ([row, center], _, onCleanup) => {
+  if (!row || !center) return
+  const observer = new ResizeObserver(reportLyricLayout)
+  observer.observe(row)
+  observer.observe(center)
+  onCleanup(() => observer.disconnect())
+  reportLyricLayout()
+}, { flush: 'post' })
+watch([lyricSides, isDockedSide, () => props.hideLyricsCenter], reportLyricLayout, { flush: 'post' })
 
 /** 番茄钟运行时胶囊优先显示倒计时 */
 const pillTime = computed(() => {
@@ -140,22 +172,52 @@ function metricIcon(id: CompactItem) {
 </script>
 
 <template>
-  <div v-if="!isDockedSide || editMode" class="compact-pill relative h-full w-full px-2" aria-label="Islet 灵岛收起状态">
+  <div
+    v-if="settings.prefs.compactLyricsEnabled"
+    ref="lyricRow"
+    class="compact-pill relative mx-auto grid h-full shrink-0 items-center gap-2 px-2"
+    :class="isDockedSide ? 'w-full grid-rows-[40px_minmax(0,1fr)_40px] py-2' : 'w-max min-w-[80px] grid-flow-col auto-cols-max justify-center'"
+    aria-label="灵动岛歌词"
+  >
+    <template v-for="(side, index) in lyricSides" :key="index">
+      <div
+        v-if="index === 1"
+        :ref="element => lyricCenter = element as HTMLElement | null"
+        class="flex min-w-0 items-center justify-center gap-1.5"
+        :class="{ 'flex-col': isDockedSide, invisible: hideLyricsCenter }"
+        :style="isDockedSide ? undefined : hideLyricsCenter
+          ? { minWidth: '200px', maxWidth: '200px' }
+          : { maxWidth: `${settings.prefs.compactLyricMaxWidth}px` }"
+      >
+          <img v-if="!editMode && music.thumbnail" :src="music.thumbnail" alt="专辑封面" class="size-5 shrink-0 rounded-[2px] object-cover" @error="music.thumbnail = null" />
+          <span v-else class="flex size-5 shrink-0 items-center justify-center rounded-[2px] bg-muted text-primary" aria-hidden="true"><Music class="size-4" /></span>
+          <span class="min-w-0 max-w-full truncate text-xs font-medium" :title="lyricText">{{ lyricText }}</span>
+      </div>
+      <div v-if="side !== 'none' || isDockedSide" class="flex min-w-0 items-center justify-center gap-1">
+        <RobotFace v-if="side === 'face'" class="size-8 shrink-0" />
+        <template v-else-if="side !== 'none'">
+          <PanelDetailIcon v-if="side === 'weather' && settings.prefs.compactWeatherIcon && weatherIconName" :name="weatherIconName" />
+          <PanelDetailIcon v-if="metricIcon(side)" :name="metricIcon(side)!" />
+          <span class="truncate text-xs font-bold tabular-nums" :title="itemTitle(side)">{{ itemText(side) }}</span>
+        </template>
+      </div>
+    </template>
+  </div>
+  <div v-else-if="!isDockedSide || editMode" class="compact-pill relative h-full w-full px-2" aria-label="Islet 灵岛收起状态">
     <template v-if="pillTime && !editMode">
-      <div class="flex h-full items-center justify-around gap-2">
+      <div class="flex h-full items-center gap-2" :class="enabled.has('face') ? ['justify-between', { 'flex-row-reverse': settings.prefs.compactFacePosition === 'right' }] : 'justify-center'">
         <RobotFace v-if="enabled.has('face')" class="size-8 shrink-0" />
         <div class="flex min-w-0 items-center gap-1.5 font-bold tabular-nums"><Timer class="size-4" /><span>{{ pillTime.text }}</span><span class="text-xs text-muted-foreground">{{ pomodoro.phase === 'break' ? '休息' : '专注' }}</span></div>
       </div>
     </template>
     <template v-else>
       <template v-for="item in layout" :key="item.id">
-        <ContextMenu v-if="editMode">
+        <ContextMenu v-if="editMode && item.id !== 'face'">
           <ContextMenuTrigger as-child>
             <Button variant="ghost" :data-compact-item="item.id" class="absolute top-0 h-full min-w-0 touch-none gap-1 rounded-md px-0 transition-none hover:bg-transparent dark:hover:bg-transparent" :class="selectedItem === item.id ? 'cursor-grab outline-1 outline-dashed outline-primary -outline-offset-1 active:cursor-grabbing' : 'cursor-pointer'" :style="{ left: `${item.left / layoutWidth * 100}%`, width: `${item.width / layoutWidth * 100}%` }" :aria-label="`${label(item.id)}，选中后拖动或按左右方向键调整位置`" :aria-pressed="selectedItem === item.id" @click="emit('select', item.id)" @contextmenu="emit('select', item.id)" @pointerdown="emit('dragStart', item.id, $event)" @keydown.left.prevent="selectedItem === item.id && emit('move', item.id, -1)" @keydown.right.prevent="selectedItem === item.id && emit('move', item.id, 1)" @keydown.esc.stop="emit('select', null)">
-              <RobotFace v-if="item.id === 'face'" class="size-8 shrink-0" />
               <PanelDetailIcon v-if="item.id === 'weather' && settings.prefs.compactWeatherIcon && weatherIconName" :name="weatherIconName" />
               <PanelDetailIcon v-if="metricIcon(item.id)" :name="metricIcon(item.id)!" />
-              <span v-if="item.id !== 'face'" class="truncate text-xs font-bold tabular-nums">{{ itemText(item.id) }}</span>
+              <span class="truncate text-xs font-bold tabular-nums">{{ itemText(item.id) }}</span>
             </Button>
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -174,7 +236,7 @@ function metricIcon(id: CompactItem) {
     </template>
   </div>
   <div v-else class="compact-pill flex h-full w-full flex-col items-center justify-center gap-2 px-1" aria-label="Islet 灵岛收起状态（侧边停靠）">
-    <template v-for="id in settings.prefs.compactItems" :key="id">
+    <template v-for="{ id } in layout" :key="id">
       <RobotFace v-if="id === 'face'" class="size-8 shrink-0" />
       <div v-else class="flex min-w-0 max-w-full items-center gap-1 text-xs font-semibold tabular-nums">
         <PanelDetailIcon v-if="id === 'weather' && settings.prefs.compactWeatherIcon && weatherIconName" :name="weatherIconName" />
@@ -188,9 +250,9 @@ function metricIcon(id: CompactItem) {
 <style scoped>
 .compact-pill {
   --spacing: 4px;
-  --text-xs: 12px;
+  --text-xs: v-bind('`${settings.prefs.fontSize}px`');
   --text-base: 16px;
-  font-size: 16px;
+  font-size: var(--text-xs);
 }
 
 /* 音乐律动条：四根柱子交错跳动 */

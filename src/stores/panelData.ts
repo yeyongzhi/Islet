@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { daysUntil } from '@/lib/schedule'
+import { parseQuickstartIcon, type QuickstartIcon } from '@/lib/quickstartIcons'
 import { useIslandStore } from '@/stores/island'
 
 /** 面板卡片数据（存 data/panels/<key>.json） */
@@ -126,6 +127,7 @@ export interface QuickstartItem {
   name: string
   /** 本地路径或网址 */
   path: string
+  icon?: QuickstartIcon
 }
 
 export const useQuickstartStore = defineStore('quickstart', () => {
@@ -138,7 +140,7 @@ export const useQuickstartStore = defineStore('quickstart', () => {
               typeof (it as QuickstartItem).name === 'string' &&
               typeof (it as QuickstartItem).path === 'string',
           )
-          .map((it) => ({ id: it.id || crypto.randomUUID(), name: it.name, path: it.path }))
+          .map((it) => ({ id: typeof it.id === 'string' && it.id ? it.id : crypto.randomUUID(), name: it.name, path: it.path, icon: parseQuickstartIcon(it.icon) }))
       : [
           { id: 'system-pc', name: '此电脑', path: 'shell:MyComputerFolder' },
           { id: 'system-recycle', name: '回收站', path: 'shell:RecycleBinFolder' },
@@ -152,19 +154,24 @@ export const useQuickstartStore = defineStore('quickstart', () => {
           { id: 'system-control', name: '控制面板', path: 'control.exe' },
         ],
   )
+  const systemItems = computed(() => data.value?.filter(item => item.id.startsWith('system-')) ?? [])
+  const customItems = computed(() => data.value?.filter(item => !item.id.startsWith('system-')) ?? [])
 
-  function update(id: string, name: string, path: string) {
+  function update(id: string, name: string, path: string, icon?: QuickstartIcon) {
+    if (id.startsWith('system-')) return
     const item = data.value?.find((entry) => entry.id === id)
-    if (item) { item.name = name; item.path = path; persist() }
+    if (item) { item.name = name; item.path = path; item.icon = icon; persist() }
   }
 
-  function add(name: string, path: string) {
-    data.value!.push({ id: crypto.randomUUID(), name, path })
+  function add(name: string, path: string, icon?: QuickstartIcon) {
+    if (!data.value) return
+    data.value.push({ id: crypto.randomUUID(), name, path, icon })
     persist()
   }
 
   function remove(id: string) {
-    data.value = data.value!.filter((it) => it.id !== id)
+    if (id.startsWith('system-') || !data.value) return
+    data.value = data.value.filter((it) => it.id !== id)
     persist()
   }
 
@@ -172,7 +179,7 @@ export const useQuickstartStore = defineStore('quickstart', () => {
     return invoke('launch_path', { path })
   }
 
-  return { data, error, load, add, update, remove, launch }
+  return { data, systemItems, customItems, error, load, add, update, remove, launch }
 })
 
 

@@ -9,7 +9,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, PhysicalPosition, State,
-    WebviewWindow, WindowEvent,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 /// 收起态（胶囊）尺寸，单位：逻辑像素
@@ -23,6 +23,7 @@ const EXPANDED_WIDTH: f64 = 440.0;
 const EXPANDED_HEIGHT: f64 = 224.0;
 /// 距屏幕边缘的贴边间距
 const EDGE_MARGIN: f64 = 8.0;
+const DISPLAY_ISLAND_PREFIX: &str = "island-display-";
 /// 吸附判定阈值：距某边小于该值视为停靠该边
 const EDGE_SNAP_THRESHOLD: f64 = 160.0;
 
@@ -116,6 +117,7 @@ struct AppState {
     clipboard_started: AtomicBool,
     clipboard_enabled: AtomicBool,
     restore_hotkey: AtomicBool,
+    islands_manually_hidden: AtomicBool,
     /// 常驻 sysinfo 实例：CPU 占用需要跨调用刷新才能得到增量
     system: std::sync::Mutex<sysinfo::System>,
     /// 网速计算：上次快照（Networks、时间戳、累计字节数、是否已建立基线）
@@ -639,6 +641,19 @@ fn launch_path(path: String) -> Result<(), String> {
     { let _ = path; Err("仅支持 Windows".into()) }
 }
 
+#[tauri::command]
+fn lock_workstation() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Shutdown::LockWorkStation;
+        unsafe { LockWorkStation() }.map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("仅支持 Windows".into())
+    }
+}
+
 /// 从 Windows 可执行文件提取图标。无法识别的目标返回空值。
 #[tauri::command]
 async fn get_launch_icon(path: String) -> Result<Option<String>, String> {
@@ -657,10 +672,21 @@ async fn get_launch_icon(path: String) -> Result<Option<String>, String> {
 /// 使用系统文件选择器选择本机图片。
 #[tauri::command]
 async fn choose_gallery_images() -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let script = r#"Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = '图片|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp'; $dialog.Multiselect = $true; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ConvertTo-Json -InputObject @($dialog.FileNames) -Compress }"#;
+    choose_local_files("图片|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp", true).await
+}
+
+#[tauri::command]
+async fn choose_quickstart_file() -> Result<Option<String>, String> {
+    Ok(choose_local_files("所有文件|*.*|应用程序与快捷方式|*.exe;*.lnk;*.appref-ms", false).await?.into_iter().next())
+}
+
+async fn choose_local_files(filter: &'static str, multiselect: bool) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $dialog = New-Object System.Windows.Forms.OpenFileDialog; try { $dialog.Filter = $env:ISLET_FILE_FILTER; $dialog.Multiselect = $env:ISLET_MULTIPLE_FILES -eq '1'; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ConvertTo-Json -InputObject @($dialog.FileNames) -Compress } } finally { $dialog.Dispose() }"#;
         let mut command = std::process::Command::new("powershell.exe");
-        command.args(["-NoProfile", "-STA", "-NonInteractive", "-Command", script]);
+        command.args(["-NoProfile", "-STA", "-NonInteractive", "-Command", script])
+            .env("ISLET_FILE_FILTER", filter)
+            .env("ISLET_MULTIPLE_FILES", if multiselect { "1" } else { "0" });
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
         let output = command.output().map_err(|e| e.to_string())?;
@@ -903,6 +929,7 @@ async fn set_island_state(
     compact_width: Option<f64>,
     edge_gap: Option<f64>,
 ) -> Result<(), String> {
+    let offset = display_island_offset(&window, &edge, offset);
     let completion = apply_layout(
         &window,
         &edge,
@@ -1051,6 +1078,83 @@ fn select_island_monitor(app: AppHandle, name: String) -> Result<(), String> {
     window.set_position(PhysicalPosition::new(position.x + 10, position.y + 10)).map_err(|e| e.to_string())
 }
 
+fn mark_fixed_webview(window: &WebviewWindow) -> Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::WindowsAndMessaging::SetPropW;
+    let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+    unsafe { SetPropW(hwnd, windows::core::w!("IsletFixedWebView"), Some(HANDLE(1usize as _))) }
+        .map_err(|error| error.to_string())
+}
+
+fn display_island_offset(window: &WebviewWindow, edge: &str, offset: f64) -> f64 {
+    if !window.label().starts_with(DISPLAY_ISLAND_PREFIX) { return offset; }
+    let Some(main) = window.app_handle().get_webview_window("main") else { return offset; };
+    let Some((main_w, main_h, _)) = screen_metrics(&main) else { return offset; };
+    let Some((width, height, _)) = screen_metrics(window) else { return offset; };
+    if edge == "left" || edge == "right" {
+        offset * height / main_h
+    } else {
+        offset * width / main_w
+    }
+}
+
+#[tauri::command]
+async fn sync_island_displays(app: AppHandle, enabled: bool, edge: String, offset: f64, compact_width: f64, edge_gap: f64) -> Result<(), String> {
+    use std::hash::{Hash, Hasher};
+    let main = app.get_webview_window("main").ok_or("找不到灵动岛窗口")?;
+    let mut wanted = std::collections::HashSet::new();
+    if enabled {
+        let monitors = main.available_monitors().map_err(|error| error.to_string())?;
+        let primary = main.primary_monitor().ok().flatten();
+        let current = main.current_monitor().ok().flatten().or(primary);
+        let current_position = current.as_ref().map(|monitor| *monitor.position());
+        for monitor in monitors {
+            if Some(*monitor.position()) == current_position { continue; }
+            let mut id = std::collections::hash_map::DefaultHasher::new();
+            if let Some(name) = monitor.name() { name.hash(&mut id); }
+            else { (monitor.position().x, monitor.position().y).hash(&mut id); }
+            let label = format!("{DISPLAY_ISLAND_PREFIX}{:016x}", id.finish());
+            wanted.insert(label.clone());
+            if app.get_webview_window(&label).is_some() { continue; }
+
+            let position = monitor.position();
+            let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+                .title("Islet 灵岛")
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .maximizable(false)
+                .minimizable(false)
+                .closable(false)
+                .focused(false)
+                .visible(false)
+                .build().map_err(|error| error.to_string())?;
+            let placed = async {
+                mark_fixed_webview(&window).map_err(|error| error.to_string())?;
+                window.set_position(PhysicalPosition::new(position.x + 10, position.y + 10)).map_err(|error| error.to_string())?;
+                let offset = display_island_offset(&window, &edge, offset);
+                wait_for_layout(apply_layout(&window, &edge, false, offset, None, None, Some(compact_width), edge_gap)?).await
+            }.await;
+            if let Err(error) = placed {
+                let _ = window.destroy();
+                return Err(error);
+            }
+            if !app.state::<AppState>().islands_manually_hidden.load(Ordering::SeqCst) {
+                window.show().map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(DISPLAY_ISLAND_PREFIX) && !wanted.contains(&label) {
+            window.destroy().map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// 设置页实时调整岛窗口布局（直接作用于 main 窗口，绕过偏好广播延迟）
 #[tauri::command]
 async fn apply_island_layout(
@@ -1086,9 +1190,24 @@ fn quit_app(app: AppHandle) {
 }
 
 #[tauri::command]
-fn set_island_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    let window = app.get_webview_window("main").ok_or("找不到灵动岛窗口")?;
+fn set_island_visible(window: WebviewWindow, visible: bool) -> Result<(), String> {
     if visible { window.show() } else { window.hide() }.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_all_islands_visible(app: AppHandle, visible: bool) {
+    app.state::<AppState>().islands_manually_hidden.store(!visible, Ordering::SeqCst);
+    let _ = app.emit(if visible { "island://manual-show" } else { "island://manual-hide" }, ());
+    for (label, window) in app.webview_windows() {
+        if label == "main" || label.starts_with(DISPLAY_ISLAND_PREFIX) {
+            let _ = set_island_visible(window, visible);
+        }
+    }
+}
+
+#[tauri::command]
+fn islands_manually_hidden(state: State<'_, AppState>) -> bool {
+    state.islands_manually_hidden.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -1109,18 +1228,16 @@ fn start_restore_hotkey(app: AppHandle) {
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, None, 0, 0).0 } > 0 {
             if message.message == WM_HOTKEY && message.wParam.0 == ID as usize {
-                let _ = app.emit("island://manual-show", ());
-                let _ = set_island_visible(app.clone(), true);
+                set_all_islands_visible(app.clone(), true);
             }
         }
     });
 }
 
 #[tauri::command]
-fn is_foreground_fullscreen(app: AppHandle) -> bool {
+fn is_foreground_fullscreen(window: WebviewWindow) -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetShellWindow, GetWindowRect, IsWindowVisible};
-    let Some(window) = app.get_webview_window("main") else { return false };
     let Some(monitor) = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten()) else { return false };
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.0.is_null() || foreground == unsafe { GetShellWindow() } || !unsafe { IsWindowVisible(foreground).as_bool() } { return false; }
@@ -1132,7 +1249,7 @@ fn is_foreground_fullscreen(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn get_window_display_context(app: AppHandle) -> (bool, bool) {
+fn get_window_display_context(window: WebviewWindow) -> (bool, bool) {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
@@ -1156,7 +1273,6 @@ fn get_window_display_context(app: AppHandle) -> (bool, bool) {
     }
 
     let exclusive = unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN);
-    let Some(window) = app.get_webview_window("main") else { return (false, exclusive) };
     let Some(monitor) = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten()) else { return (false, exclusive) };
     let p = monitor.position();
     let size = monitor.size();
@@ -1701,6 +1817,7 @@ pub fn run() {
             clipboard_enabled: AtomicBool::new(false),
             system: std::sync::Mutex::new(sysinfo::System::new()),
             restore_hotkey: AtomicBool::new(false),
+            islands_manually_hidden: AtomicBool::new(false),
             net: std::sync::Mutex::new((
                 sysinfo::Networks::new(),
                 std::time::Instant::now(),
@@ -1720,11 +1837,14 @@ pub fn run() {
             get_screen_size,
             list_island_monitors,
             select_island_monitor,
+            sync_island_displays,
             apply_island_layout,
             get_media_thumbnail,
             get_netease_lyrics,
             quit_app,
             set_island_visible,
+            set_all_islands_visible,
+            islands_manually_hidden,
             restore_hotkey_available,
             is_foreground_fullscreen,
             media_seek,
@@ -1756,8 +1876,10 @@ pub fn run() {
             load_panel_data,
             save_panel_data,
             launch_path,
+            lock_workstation,
             get_launch_icon,
             choose_gallery_images,
+            choose_quickstart_file,
             default_gallery_images,
             read_gallery_image,
         ])
@@ -1774,13 +1896,7 @@ pub fn run() {
             let window = app
                 .get_webview_window("main")
                 .expect("main window must exist");
-            unsafe {
-                windows::Win32::UI::WindowsAndMessaging::SetPropW(
-                    windows::Win32::Foundation::HWND(window.hwnd()?.0 as _),
-                    windows::core::w!("IsletFixedWebView"),
-                    Some(windows::Win32::Foundation::HANDLE(1usize as _)),
-                )?;
-            }
+            mark_fixed_webview(&window)?;
             let mut edge = "top".to_string();
             let mut offset = f64::MAX;
             let mut edge_attached = false;
@@ -1822,8 +1938,7 @@ pub fn run() {
                     if event.id() == "quit" {
                         app.exit(0);
                     } else if event.id() == "show" {
-                        let _ = app.emit("island://manual-show", ());
-                        let _ = set_island_visible(app.clone(), true);
+                        set_all_islands_visible(app.clone(), true);
                     } else if event.id() == "settings" {
                         let _ = open_settings(app.clone());
                     }

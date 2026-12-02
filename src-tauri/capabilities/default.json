@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Islet 灵岛 default window capabilities",
-  "windows": ["main", "settings"],
+  "windows": ["main", "settings", "island-display-*"],
   "permissions": [
     "core:default",
     "core:window:allow-set-focus",

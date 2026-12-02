@@ -4,6 +4,7 @@ import { useIslandStore } from '@/stores/island'
 import { useSettingsStore } from '@/stores/settings'
 import { PANEL_OPTIONS } from '@/stores/panels'
 import { Progress } from '@/components/ui/progress'
+import { Card } from '@/components/ui/card'
 
 const island = useIslandStore()
 const settings = useSettingsStore()
@@ -73,7 +74,7 @@ const segs = computed(() => {
 <template>
   <!-- 时间进度：今天/本周/本月/本年进度条 -->
   <div class="flex h-full min-h-0 flex-col justify-center gap-1.5">
-    <div v-for="seg in segs" :key="seg.label" class="flex min-h-0 flex-1 items-center gap-2.5 rounded-lg bg-muted/40 px-2.5 py-1">
+    <Card v-for="seg in segs" :key="seg.label" class="min-h-0 flex-1 flex-row items-center gap-2.5 rounded-lg bg-muted/50 px-2.5 py-1 shadow-none">
       <span class="w-8 shrink-0 text-xs font-medium text-foreground">{{ seg.label }}</span>
       <div class="flex min-w-0 flex-1 flex-col gap-1">
         <div class="flex items-baseline justify-between gap-2 tabular-nums">
@@ -82,6 +83,6 @@ const segs = computed(() => {
         </div>
         <Progress :model-value="seg.pct" :aria-label="`${seg.label}时间进度`" class="h-1.5 bg-muted" />
       </div>
-    </div>
+    </Card>
   </div>
 </template>

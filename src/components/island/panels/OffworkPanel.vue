@@ -13,16 +13,15 @@ const props = defineProps<{ preview?: boolean }>()
 // 设置预览使用与预览标题相同的固定时间，不影响真实计时。
 const now = computed(() => props.preview ? new Date(2026, 10, 25, 10, 8, 30) : island.now)
 
-const endTime = computed(
-  () => settings.getPanelOption('offwork', 'endTime', PANEL_OPTIONS.offwork[0]!.default) as string,
-)
-const startTime = computed(() => settings.getPanelOption('offwork', 'startTime', '09:00') as string)
-const payday = computed(
-  () => Number(settings.getPanelOption('offwork', 'payday', PANEL_OPTIONS.offwork[1]!.default) as string),
-)
-const joinDate = computed(
-  () => settings.getPanelOption('offwork', 'joinDate', PANEL_OPTIONS.offwork[2]!.default) as string,
-)
+function offworkOption(key: string) {
+  const definition = PANEL_OPTIONS.offwork.find(option => option.key === key)
+  return String(settings.getPanelOption('offwork', key, definition?.default ?? ''))
+}
+
+const startTime = computed(() => offworkOption('startTime'))
+const endTime = computed(() => offworkOption('endTime'))
+const payday = computed(() => Number(offworkOption('payday')))
+const joinDate = computed(() => offworkOption('joinDate'))
 
 const isRestDay = computed(() => {
   const date = now.value

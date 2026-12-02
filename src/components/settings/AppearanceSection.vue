@@ -5,11 +5,12 @@ import { Button } from '@/components/ui/button'
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { PANEL_SIZES, THEME_COLORS, useSettingsStore, type AppearanceMode, type PanelSize } from '@/stores/settings'
+import { FONT_SIZES, PANEL_SIZES, THEME_COLORS, useSettingsStore, type AppearanceMode, type PanelSize } from '@/stores/settings'
 
 const settings = useSettingsStore()
 
@@ -33,11 +34,6 @@ const RADIUS_OPTIONS = [
   { value: '24', label: '超大圆角 · 24 px（默认）' },
 ]
 
-const FONT_OPTIONS = [
-  { value: '14', label: '14 px（默认）' },
-  { value: '15', label: '15 px' },
-  { value: '16', label: '16 px' },
-]
 </script>
 
 <template>
@@ -121,7 +117,11 @@ const FONT_OPTIONS = [
       >
         <SelectTrigger class="w-48"><SelectValue /></SelectTrigger>
         <SelectContent>
-          <SelectItem v-for="f in FONT_OPTIONS" :key="f.value" :value="f.value">{{ f.label }}</SelectItem>
+          <SelectGroup>
+            <SelectItem v-for="size in FONT_SIZES" :key="size" :value="String(size)">
+              {{ size }} px{{ size === 14 ? '（默认）' : '' }}
+            </SelectItem>
+          </SelectGroup>
         </SelectContent>
       </Select>
     </section>

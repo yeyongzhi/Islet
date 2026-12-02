@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core'
-import { compactWidth } from '@/lib/compactLayout'
+import { compactDisplayWidth, type CompactLyricLayout } from '@/lib/compactLayout'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { cursorPosition, getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -90,7 +90,7 @@ watch(() => notify.current ?? notify.overlay, (item) => {
 watch(
   [open, renderPanel, () => settings.prefs.fontSize],
   ([expanded, panelVisible, fontSize]) => {
-    // 展开时按全局字号缩放 rem 字体；收起胶囊继续使用紧凑字号。
+    // 展开时按全局字号缩放 rem，收起时保持 rem 布局尺寸稳定。
     document.documentElement.style.fontSize = expanded || panelVisible ? `${(16 * fontSize) / 14}px` : '13px'
   },
   { immediate: true },
@@ -107,6 +107,18 @@ let unlistenManualShow: UnlistenFn | undefined
 let unlistenManualHide: UnlistenFn | undefined
 let manuallyHidden = false
 const automaticIndicator = ref(false)
+const showCompactIndicator = computed(() => automaticIndicator.value
+  || (settings.prefs.compactStyle === 'indicator' && !settings.prefs.compactLyricsEnabled))
+const centeredLyricNotification = computed(() => settings.prefs.compactLyricsEnabled && !island.windowSizeOverride)
+const verticalLyricNotification = computed(() => centeredLyricNotification.value
+  && (settings.prefs.islandEdge === 'left' || settings.prefs.islandEdge === 'right'))
+const notificationFace = computed(() => {
+  if (!settings.prefs.compactLyricsEnabled) {
+    return settings.prefs.compactItems.includes('face') ? settings.prefs.compactFacePosition : null
+  }
+  const { left, right } = settings.prefs.compactLyricsSides
+  return left === 'face' ? 'left' : right === 'face' ? 'right' : null
+})
 
 async function updateFullscreen() {
   if (checkingFullscreen) return
@@ -143,6 +155,17 @@ watch(() => [settings.prefs.maximizedDisplayMode, settings.prefs.fullscreenDispl
 
 /** 鼠标移出后的宽限延迟：短暂离开（如移动到边缘、划过间隙）不收起 */
 
+const lyricLayout = ref<CompactLyricLayout>()
+const compactWindowWidth = computed(() => {
+  const width = compactDisplayWidth(settings.prefs, lyricLayout.value?.width)
+  return notify.current && !centeredLyricNotification.value ? Math.max(220, width) : width
+})
+const lyricNotificationInsets = computed(() => {
+  if (!centeredLyricNotification.value || verticalLyricNotification.value || !lyricLayout.value) return undefined
+  const { centerLeft, centerRight } = lyricLayout.value
+  return { insetInlineStart: `${centerLeft}px`, insetInlineEnd: `${centerRight}px` }
+})
+
 /** 收起态尺寸（宽高与 Rust 常量一致；圆角跟随全局圆角偏好） */
 function compactDims(): { w: number; h: number; r: number } {
   const r = settings.prefs.borderRadius
@@ -150,13 +173,12 @@ function compactDims(): { w: number; h: number; r: number } {
     // 侧边停靠：竖向长条（胶囊圆角封顶为宽度一半）
     return { w: 112, h: 220, r: Math.min(20, Math.max(6, r + 4)) }
   }
-  return { w: notify.current ? Math.max(220, compactWidth(settings.prefs.compactItems, settings.prefs)) : compactWidth(settings.prefs.compactItems, settings.prefs), h: 40, r: Math.min(20, Math.max(2, r + 4)) }
+  return { w: compactWindowWidth.value, h: 40, r: Math.min(20, Math.max(2, r + 4)) }
 }
 
 /** 原生窗口与当前胶囊外壳使用同一宽度。 */
 function setIslandExpanded(value: boolean) {
-  const width = notify.current ? Math.max(220, compactWidth(settings.prefs.compactItems, settings.prefs)) : compactWidth(settings.prefs.compactItems, settings.prefs)
-  return island.setExpanded(value, undefined, width)
+  return island.setExpanded(value, undefined, compactWindowWidth.value)
 }
 
 const shellStyle = computed(() => {
@@ -172,7 +194,7 @@ const shellStyle = computed(() => {
   }
   if (!open.value) {
     // 侧边竖条上出现通知时，临时变为横向小气泡
-    if (notify.current && (settings.prefs.islandEdge === 'left' || settings.prefs.islandEdge === 'right')) {
+    if (notify.current && !centeredLyricNotification.value && (settings.prefs.islandEdge === 'left' || settings.prefs.islandEdge === 'right')) {
       return { width: '220px', height: '64px', borderRadius: '20px' }
     }
     return { width: `${dims.w}px`, height: `${dims.h}px`, borderRadius: edgeRadius(`${dims.r}px`) }
@@ -344,7 +366,7 @@ function layoutParams(edge: string, expanded: boolean, offset: number) {
     edge,
     expanded,
     offset,
-    compactWidth: notify.current ? Math.max(220, compactWidth(settings.prefs.compactItems, settings.prefs)) : compactWidth(settings.prefs.compactItems, settings.prefs),
+    compactWidth: compactWindowWidth.value,
     panelWidth: frame.w,
     panelHeight: frame.h,
     surfaceWidth: panelSize.value.w,
@@ -358,6 +380,26 @@ function layoutParams(edge: string, expanded: boolean, offset: number) {
  * pointermove 直接 setPosition 跟随光标，松手后仍走 finish_drag 的四边吸附。
  */
 const CURSOR = getCurrentWindow()
+const primaryIsland = CURSOR.label === 'main'
+let displaySyncTimer: number | undefined
+let syncingDisplays = false
+
+async function syncDisplays() {
+  if (!primaryIsland || syncingDisplays) return
+  const enabled = settings.prefs.showOnAllMonitors
+  syncingDisplays = true
+  try {
+    const { edge, offset, compactWidth, edgeGap } = layoutParams(settings.prefs.islandEdge, false, settings.prefs.islandOffset)
+    await invoke('sync_island_displays', { enabled, edge, offset, compactWidth, edgeGap })
+  } catch (error) {
+    console.warn('同步显示器上的灵动岛失败', error)
+  } finally {
+    syncingDisplays = false
+    if (enabled !== settings.prefs.showOnAllMonitors) void syncDisplays()
+  }
+}
+
+watch(() => settings.prefs.showOnAllMonitors, () => { void syncDisplays() })
 let dragActive = false
 let dragEl: HTMLElement | null = null
 let dragPointerId = -1
@@ -369,6 +411,10 @@ let dragMoved = false
 
 async function beginDrag(event: PointerEvent) {
   if (event.button !== 0 || dragActive) return
+  if (settings.prefs.showOnAllMonitors || !primaryIsland) {
+    dragMoved = false
+    return
+  }
   dragActive = true
   dragMoved = false
   dragPointerId = event.pointerId
@@ -448,7 +494,7 @@ function resetDrag() {
 
 // 停靠边或偏移变化（设置里切换位置、拖动吸附）时按当前状态重新应用布局
 watch(
-  () => [settings.prefs.islandEdge, settings.prefs.islandOffset, settings.prefs.edgeAttached, settings.prefs.compactStyle, compactWidth(settings.prefs.compactItems, settings.prefs), !!notify.current] as const,
+  () => [settings.prefs.islandEdge, settings.prefs.islandOffset, settings.prefs.edgeAttached, settings.prefs.compactStyle, compactWindowWidth.value, !!notify.current] as const,
   () => {
     invoke('set_island_state', layoutParams(
       settings.prefs.islandEdge,
@@ -475,7 +521,7 @@ onMounted(async () => {
   // 岛悬浮窗：页面背景透明（窗口本身透明）
   document.body.style.background = 'transparent'
   // 按持久化偏好应用初始停靠布局
-  if (settings.prefs.monitorName) {
+  if (primaryIsland && settings.prefs.monitorName) {
     await invoke('select_island_monitor', { name: settings.prefs.monitorName }).catch(() => {})
   }
   invoke('set_island_state', layoutParams(
@@ -483,6 +529,12 @@ onMounted(async () => {
     false,
     settings.prefs.islandOffset,
   )).catch(() => {})
+  if (primaryIsland) {
+    void syncDisplays()
+    displaySyncTimer = window.setInterval(() => {
+      if (settings.prefs.showOnAllMonitors) void syncDisplays()
+    }, 4000)
+  }
   await transfer.load()
   // 监听系统文件拖入（收起态同样可拖放，进入即展开到中转站）
   try {
@@ -491,11 +543,12 @@ onMounted(async () => {
     // 非 Tauri 环境忽略
   }
   // 启动通知中心（系统事件监听 + 队列）
-  notify.start()
+  void notify.start(!primaryIsland).catch(() => {})
   void useClipboardStore().init().catch(() => {})
-  void useRemindersStore().start()
+  if (primaryIsland) void useRemindersStore().start()
   unlistenManualShow = await listen('island://manual-show', () => { manuallyHidden = false; manualFullscreenOverride = true; hiddenByFullscreen = false }).catch(() => undefined)
   unlistenManualHide = await listen('island://manual-hide', () => { manuallyHidden = true; hiddenByFullscreen = false; pinned.value = false; open.value = false; setIslandExpanded(false) }).catch(() => undefined)
+  manuallyHidden = await invoke<boolean>('islands_manually_hidden').catch(() => false)
   fullscreenTimer = window.setInterval(() => { updateFullscreen().catch(() => {}) }, 1500)
 })
 
@@ -505,6 +558,8 @@ onBeforeUnmount(() => {
   window.clearTimeout(leaveTimer)
   window.clearTimeout(hoverTimer)
   window.clearInterval(fullscreenTimer)
+  window.clearInterval(displaySyncTimer)
+  notify.stop()
   window.clearTimeout(shakeTimer)
   window.clearTimeout(unmountPanelTimer)
   unlistenDragDrop?.()
@@ -521,27 +576,31 @@ onBeforeUnmount(() => {
   >
     <div
       class="island-shell"
-      :class="{ 'island-shell--open': open, 'island-shell--shake': shaking, 'island-shell--indicator': !open && !notify.current && (automaticIndicator || settings.prefs.compactStyle === 'indicator') }"
+      :class="{ 'island-shell--open': open, 'island-shell--shake': shaking, 'island-shell--indicator': !open && !notify.current && showCompactIndicator }"
       :style="{ ...shellStyle, '--morph-easing': settings.prefs.animationCurve === 'smooth' ? 'cubic-bezier(0.22, 1, 0.36, 1)' : settings.prefs.animationCurve }"
       @mouseenter="handleEnter"
       @mouseleave="handleLeave"
     >
-      <!-- 收起层：胶囊内容（通知展示时暂时隐藏） -->
-      <div v-show="!(notify.current && !open)" class="island-pill-layer" :style="pillLayerPosition">
+      <!-- 歌词布局仅让出中央区域。 -->
+      <div v-show="!notify.current || open || centeredLyricNotification" class="island-pill-layer" :style="pillLayerPosition">
         <Button variant="ghost" class="h-full w-full rounded-[inherit] p-0 hover:bg-transparent" aria-label="展开灵动岛" @pointerdown="beginDrag" @click="!dragMoved && openIsland()">
-          <span v-if="(automaticIndicator || settings.prefs.compactStyle === 'indicator') && !open && !notify.current" class="block rounded-full bg-foreground/60" :class="settings.prefs.islandEdge === 'left' || settings.prefs.islandEdge === 'right' ? 'h-16 w-1' : 'h-1 w-16'" aria-hidden="true" />
-          <IslandPill v-else />
+          <span v-if="showCompactIndicator && !open && !notify.current" class="block rounded-full bg-foreground/60" :class="settings.prefs.islandEdge === 'left' || settings.prefs.islandEdge === 'right' ? 'h-16 w-1' : 'h-1 w-16'" aria-hidden="true" />
+          <IslandPill v-else :hide-lyrics-center="!!notify.current && !open" @lyric-layout="lyricLayout = $event" />
         </Button>
       </div>
-      <!-- 通知层：保留左侧机器人表情，显示通知图标和文案 -->
+      <!-- 通知层沿用收起状态的表情设置。 -->
         <div
           v-if="notify.current && !open"
           :key="notify.current.kind"
           class="island-notify-layer"
+          :style="lyricNotificationInsets"
+          :class="centeredLyricNotification
+            ? verticalLyricNotification ? 'island-notify-layer--vertical' : 'island-notify-layer--center'
+            : notificationFace ? ['justify-between', { 'flex-row-reverse': notificationFace === 'right' }] : 'justify-end'"
           @pointerdown="beginDrag"
         >
-          <RobotFace class="size-8 shrink-0" />
-          <div class="flex min-w-0 items-center justify-end gap-1">
+          <RobotFace v-if="notificationFace && !centeredLyricNotification" class="size-8 shrink-0" />
+          <div class="flex min-w-0 items-center gap-1" :class="verticalLyricNotification ? 'justify-center' : 'justify-end'">
             <component
               :is="NOTIFY_ICONS[notify.current.kind]"
               class="size-4 shrink-0"
@@ -549,9 +608,10 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
             <span
-              class="min-w-0 truncate text-[14px] font-medium"
+              class="min-w-0 truncate font-medium"
               :title="notify.current.text"
               :class="notify.current.tone === 'warn' ? 'text-red-400' : 'text-foreground'"
+              :style="{ fontSize: `${settings.prefs.fontSize}px` }"
             >
               <template v-if="notify.current.volume && !notify.current.volume.mute">
                 音量：<span :key="notify.current.volume.pct" class="volume-number">{{ notify.current.volume.pct }}</span>% 🔊
@@ -559,10 +619,14 @@ onBeforeUnmount(() => {
               <template v-else-if="compactNotificationParts">{{ compactNotificationParts.label }}<strong class="font-bold">{{ compactNotificationParts.state }}</strong></template>
               <template v-else>{{ notify.current.text }}</template>
             </span>
-            <template v-if="notify.current.tone === 'warn'">
+            <template v-if="notify.current.tone === 'warn' && !verticalLyricNotification">
               <Button variant="ghost" size="xs" class="shrink-0 px-1" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
               <Button variant="ghost" size="xs" class="shrink-0 px-1" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
             </template>
+          </div>
+          <div v-if="verticalLyricNotification && notify.current.tone === 'warn'" class="flex justify-center gap-1">
+            <Button variant="ghost" size="xs" class="px-1" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
+            <Button variant="ghost" size="xs" class="px-1" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
           </div>
         </div>
       <!-- 展开层：面板内容 -->
@@ -633,11 +697,22 @@ onBeforeUnmount(() => {
   inset: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 0 16px;
   color: var(--foreground);
   pointer-events: auto;
+}
+
+.island-notify-layer--center {
+  padding-inline: 0;
+  justify-content: center;
+}
+
+.island-notify-layer--vertical {
+  inset-block: 56px;
+  flex-direction: column;
+  justify-content: center;
+  padding-inline: 8px;
 }
 
 .volume-number {

@@ -5,6 +5,7 @@ import { Battery, CloudSun, Music, Pause, Pin, Settings, SkipBack, SkipForward }
 import { PANELS, type PanelId } from '@/stores/panels'
 import OffworkPanel from '@/components/island/panels/OffworkPanel.vue'
 import ClockPanel from '@/components/island/panels/ClockPanel.vue'
+import CalculatorPanel from '@/components/island/panels/CalculatorPanel.vue'
 import NetspeedPanel from '@/components/island/panels/NetspeedPanel.vue'
 import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
 import { Progress } from '@/components/ui/progress'
@@ -17,9 +18,15 @@ const systemExamples: Partial<Record<PanelId, { title: string; value: string; de
   power: { title: '正在充电', value: '80%', detail: '外接电源已连接' },
 }
 const systemExample = computed(() => systemExamples[props.id])
-const examples: Partial<Record<PanelId, { title: string; value: string; detail: string; secondary: string }>> = {
+const examples: Partial<Record<PanelId, { title?: string; value: string; detail: string; secondary: string }>> = {
   progress: { title: '今日进度', value: '42%', detail: '本周进度 57%', secondary: '今年进度 68%' },
   units: { title: '长度换算', value: '100 厘米', detail: '1 米', secondary: '常用单位换算' },
+  worldClock: { title: '上海 · 伦敦 · 纽约', value: '18:30 · 10:30 · 05:30', detail: '同一时刻的城市时间', secondary: '时差与跨日状态' },
+  snippets: { title: '快捷文本', value: '常用回复', detail: '点击条目复制到剪贴板', secondary: '可编辑并保存在本机' },
+  stopwatch: { title: '秒表', value: '01:24.58', detail: '第 2 段 · 00:41.26', secondary: '计时、暂停与分段' },
+  qrCode: { title: '二维码', value: '链接或文字', detail: '生成后可用手机扫码', secondary: '在本机生成' },
+  notificationHistory: { title: '通知回顾', value: '倒计时结束', detail: '今天 10:08', secondary: '本次运行的通知' },
+  windowsControls: { value: '显示 · 声音 · 网络', detail: '蓝牙 · 电源 · 锁屏', secondary: '一键打开常用系统设置' },
   countdown: { title: '旅行', value: '28 天', detail: '距离出发还有', secondary: '2026年12月23日' },
   monitor: { title: 'CPU', value: '32%', detail: '内存  8.0 / 16 GB', secondary: '系统监控' },
   disks: { title: '本地磁盘 (C:)', value: '62%', detail: '已用 310 GB / 500 GB', secondary: '剩余 190 GB' },
@@ -44,6 +51,7 @@ const examples: Partial<Record<PanelId, { title: string; value: string; detail: 
     <div class="flex min-h-0 flex-1 items-stretch gap-3 px-6">
       <OffworkPanel v-if="id === 'offwork'" preview class="w-full" />
       <ClockPanel v-else-if="id === 'clock'" preview class="w-full" />
+      <CalculatorPanel v-else-if="id === 'calculator'" inert class="w-full" />
       <NetspeedPanel v-else-if="id === 'netspeed'" preview class="w-full" />
       <div v-else-if="systemExample" class="flex h-full min-w-0 w-full items-stretch gap-4">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-1">

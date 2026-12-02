@@ -58,6 +58,7 @@ async function copyVersion() {
     </section>
 
     <section class="flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-3 rounded-lg border p-3"><div><p class="text-sm">自动下载更新</p><p class="text-xs text-muted-foreground">启动时发现新版本后自动下载，安装前仍会征求确认。</p></div><Switch :model-value="settings.prefs.autoDownloadUpdate" aria-label="自动下载更新" @update:model-value="v => settings.set('autoDownloadUpdate', !!v)" /></div>
       <div class="flex items-center justify-between rounded-lg border px-3 py-2.5 text-sm">
         <span class="text-muted-foreground">当前版本</span>
         <div class="flex items-center gap-1">
@@ -79,12 +80,10 @@ async function copyVersion() {
           查看更新日志
         </Button>
       </div>
-      <div class="flex items-center justify-between gap-3 rounded-lg border p-3"><div><p class="text-sm">自动下载更新</p><p class="text-xs text-muted-foreground">启动时发现新版本后自动下载，安装前仍会征求确认。</p></div><Switch :model-value="settings.prefs.autoDownloadUpdate" aria-label="自动下载更新" @update:model-value="v => settings.set('autoDownloadUpdate', !!v)" /></div>
       <p v-if="update.message" class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
         <Check v-if="update.message === '当前已是最新版本'" class="size-4 text-emerald-500" aria-hidden="true" />
         {{ update.message }}
       </p>
-      <p class="text-xs text-muted-foreground">本应用使用小米 MiSans 字体。</p>
       <section v-if="update.changelog" class="rounded-lg border p-3"><h3 class="text-sm font-semibold">新版本更新日志</h3><p class="mt-2 whitespace-pre-line text-xs text-muted-foreground">{{ update.changelog }}</p></section>
     </section>
   </div>

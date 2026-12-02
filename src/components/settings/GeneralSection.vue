@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { compactWidth } from '@/lib/compactLayout'
+import { compactDisplayWidth } from '@/lib/compactLayout'
 import { computed, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,7 @@ const autoStart = ref(false)
 const autoStartBusy = ref(false)
 const monitors = ref<Array<{ id: string; label: string }>>([])
 const monitorError = ref('')
+const changingMonitor = ref(false)
 const hotkeyAvailable = ref<boolean | null>(null)
 const systemFonts = ref<string[]>([])
 const fontError = ref('')
@@ -46,13 +47,21 @@ onMounted(async () => {
 })
 
 async function selectMonitor(name: string) {
+  if (changingMonitor.value) return
+  changingMonitor.value = true
   try {
-    await invoke('select_island_monitor', { name })
-    settings.set('monitorName', name)
-    screen.value = await invoke<{ width: number; height: number }>('get_screen_size')
-    applyOffsetPct(50)
+    if (name === 'all') {
+      settings.set('showOnAllMonitors', true)
+    } else {
+      await invoke('select_island_monitor', { name })
+      settings.set('monitorName', name)
+      settings.set('showOnAllMonitors', false)
+      screen.value = await invoke<{ width: number; height: number }>('get_screen_size')
+      applyOffsetPct(50)
+    }
     monitorError.value = ''
   } catch { monitorError.value = '切换显示器失败，请重试' }
+  finally { changingMonitor.value = false }
 }
 
 // —— 停靠位置与沿边偏移 ——
@@ -69,13 +78,18 @@ function applyOffsetPct(pct: number) {
   const clamped = Math.min(100, Math.max(0, Math.round(pct)))
   const along = isSide.value ? screen.value.height : screen.value.width
   const offset = (along * clamped) / 100
+  if (settings.prefs.showOnAllMonitors || (!isSide.value && settings.prefs.compactLyricsEnabled)) {
+    // 横向歌词宽度由主窗口测量，随偏移一起使用主窗口的布局参数。
+    settings.updateIslandLayout(settings.prefs.islandEdge, offset)
+    return
+  }
   // 实时预览：直接应用布局，不等偏好广播（广播仍会持久化最终位置）
   const size = PANEL_SIZES[settings.prefs.panelSize] ?? PANEL_SIZES.medium
   invoke('apply_island_layout', {
     edge: settings.prefs.islandEdge,
     expanded: false,
     offset,
-    compactWidth: compactWidth(settings.prefs.compactItems, settings.prefs),
+    compactWidth: compactDisplayWidth(settings.prefs),
     panelWidth: size.w,
     panelHeight: size.h,
     edgeGap: settings.prefs.compactStyle === 'notch' || settings.prefs.edgeAttached ? 0 : 8,
@@ -200,9 +214,12 @@ async function setAutoStart(enabled: boolean) {
 
       <div class="flex items-center justify-between gap-3">
         <span class="text-sm">显示器</span>
-        <Select :model-value="monitors.some(monitor => monitor.id === settings.prefs.monitorName) ? settings.prefs.monitorName : monitors[0]?.id" :disabled="!monitors.length" @update:model-value="(v) => selectMonitor(String(v))">
+        <Select :model-value="settings.prefs.showOnAllMonitors ? 'all' : monitors.some(monitor => monitor.id === settings.prefs.monitorName) ? settings.prefs.monitorName : monitors[0]?.id" :disabled="!monitors.length || changingMonitor" @update:model-value="(v) => { if (typeof v === 'string') selectMonitor(v) }">
           <SelectTrigger class="w-44" aria-label="显示器"><SelectValue placeholder="无法读取显示器" /></SelectTrigger>
-          <SelectContent><SelectGroup><SelectItem v-for="monitor in monitors" :key="monitor.id" :value="monitor.id">{{ monitor.label }}</SelectItem></SelectGroup></SelectContent>
+          <SelectContent><SelectGroup>
+            <SelectItem value="all">所有显示器</SelectItem>
+            <SelectItem v-for="monitor in monitors" :key="monitor.id" :value="monitor.id">{{ monitor.label }}</SelectItem>
+          </SelectGroup></SelectContent>
         </Select>
       </div>
       <p v-if="monitorError" class="text-xs text-destructive">{{ monitorError }}</p>
@@ -232,7 +249,7 @@ async function setAutoStart(enabled: boolean) {
         </div>
       </div>
       <p class="text-xs text-muted-foreground">
-        左右停靠时收起为竖向长条，展开面板朝屏幕内侧打开；也可以直接按住灵动岛拖动到目标边吸附。
+        {{ settings.prefs.showOnAllMonitors ? '多屏模式下，每台显示器独立展开，停靠位置在此统一调整。' : '左右停靠时收起为竖向长条，展开面板朝屏幕内侧打开；也可以直接按住灵动岛拖动到目标边吸附。' }}
       </p>
 
       <!-- 贴边展示 -->

@@ -23,6 +23,8 @@ export type PanelIndicatorStyle = 'dots' | 'text'
 export type CompactStyle = 'notch' | 'capsule' | 'indicator'
 export type WindowDisplayMode = 'normal' | 'indicator' | 'hide'
 export type CompactDateFormat = 'YYYY-MM-DD' | 'YYYY/MM/DD' | 'MM-DD' | 'MM/DD' | 'M/D'
+export const COMPACT_LYRICS_WIDTHS = [96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336] as const
+export type CompactLyricsWidth = typeof COMPACT_LYRICS_WIDTHS[number]
 
 /** 展开面板尺寸档位：w/h 为窗口逻辑尺寸，zoom 为内容整体缩放（HMR 下与 Rust 侧保持一致） */
 export const PANEL_SIZES: Record<PanelSize, { label: string; w: number; h: number; zoom: number }> = {
@@ -46,6 +48,10 @@ export interface Preferences {
   compactStyle: CompactStyle
   compactContent: CompactContent
   compactItems: CompactItem[]
+  compactFacePosition: 'left' | 'right'
+  compactLyricsEnabled: boolean
+  compactLyricMaxWidth: CompactLyricsWidth
+  compactLyricsSides: { left: CompactItem | 'none'; right: CompactItem | 'none' }
   compactShowSeconds: boolean
   compactDateFormat: CompactDateFormat
   compactWeatherIcon: boolean
@@ -59,6 +65,7 @@ export interface Preferences {
   quickPanelSwitch: boolean
   panelContentWheelSwitch: boolean
   hidePanelArrows: boolean
+  quickstartShowSystem: boolean
   rememberPanel: boolean
   lastPanel: PanelId
   favoritePanels: PanelId[]
@@ -66,6 +73,7 @@ export interface Preferences {
   maximizedDisplayMode: WindowDisplayMode
   fullscreenDisplayMode: WindowDisplayMode
   monitorName: string
+  showOnAllMonitors: boolean
   clipboardEnabled: boolean
   clipboardLimit: number
   clipboardRetentionMinutes: number
@@ -117,6 +125,8 @@ export interface Preferences {
   panelOptions: Record<string, Record<string, boolean | string>>
 }
 
+export const FONT_SIZES = [12, 13, 14, 15, 16]
+
 export const THEME_COLORS = [
   { id: 'black', label: '黑色（默认）', primary: '#18181b', primaryForeground: '#ffffff' },
   { id: 'violet', label: '紫罗兰', primary: '#7c3aed', primaryForeground: '#ffffff' },
@@ -143,6 +153,10 @@ const DEFAULTS: Preferences = {
   compactStyle: 'capsule',
   compactContent: 'weather',
   compactItems: ['face', 'time', 'weather'],
+  compactFacePosition: 'left',
+  compactLyricsEnabled: false,
+  compactLyricMaxWidth: 192,
+  compactLyricsSides: { left: 'face', right: 'weather' },
   compactShowSeconds: true,
   compactDateFormat: 'M/D',
   compactWeatherIcon: false,
@@ -156,6 +170,7 @@ const DEFAULTS: Preferences = {
   quickPanelSwitch: false,
   panelContentWheelSwitch: false,
   hidePanelArrows: false,
+  quickstartShowSystem: true,
   rememberPanel: false,
   lastPanel: 'calendar',
   favoritePanels: [],
@@ -163,6 +178,7 @@ const DEFAULTS: Preferences = {
   maximizedDisplayMode: 'normal',
   fullscreenDisplayMode: 'normal',
   monitorName: '',
+  showOnAllMonitors: false,
   clipboardEnabled: true,
   clipboardLimit: 50,
   clipboardRetentionMinutes: 0,
@@ -212,11 +228,13 @@ const DEFAULTS: Preferences = {
 
 /** 校正面板顺序与开关：剔除未知面板、补齐新增面板（保持其余相对顺序） */
 function normalizePanels(parsed: Partial<Preferences>): Partial<Preferences> {
+  parsed.showOnAllMonitors = parsed.showOnAllMonitors === true
   parsed = migrateNetworkPanels(parsed)
   if (!['YYYY-MM-DD', 'YYYY/MM/DD', 'MM-DD', 'MM/DD', 'M/D'].includes(parsed.compactDateFormat ?? '')) parsed.compactDateFormat = 'M/D'
   if (typeof parsed.compactShowSeconds !== 'boolean') parsed.compactShowSeconds = true
   if (typeof parsed.compactWeatherIcon !== 'boolean') parsed.compactWeatherIcon = false
   if (typeof parsed.hidePanelArrows !== 'boolean') parsed.hidePanelArrows = false
+  if (typeof parsed.quickstartShowSystem !== 'boolean') parsed.quickstartShowSystem = true
   if (parsed.weatherLocation && (typeof parsed.weatherLocation.name !== 'string' || !Number.isFinite(parsed.weatherLocation.latitude) || !Number.isFinite(parsed.weatherLocation.longitude))) parsed.weatherLocation = null
   if (!['normal', 'indicator', 'hide'].includes(parsed.maximizedDisplayMode ?? '')) parsed.maximizedDisplayMode = 'normal'
   if (!['normal', 'indicator', 'hide'].includes(parsed.fullscreenDisplayMode ?? '')) parsed.fullscreenDisplayMode = parsed.hideOnFullscreen ? 'hide' : 'normal'
@@ -225,6 +243,16 @@ function normalizePanels(parsed: Partial<Preferences>): Partial<Preferences> {
   parsed.backgroundOpacity = Math.round(Math.min(100, Math.max(0, parsed.backgroundOpacity)))
   if (!['notch', 'capsule', 'indicator'].includes(parsed.compactStyle ?? '')) parsed.compactStyle = 'capsule'
   if (!['weather', 'music', 'monitor', 'network', 'countdown', 'pomodoro'].includes(parsed.compactContent ?? '')) parsed.compactContent = 'weather'
+  if (parsed.compactFacePosition !== 'right') parsed.compactFacePosition = 'left'
+  parsed.compactLyricsEnabled = parsed.compactLyricsEnabled === true
+  const legacyWidth = (parsed as Partial<Preferences> & { compactLyricsWidth?: number }).compactLyricsWidth
+  const lyricWidth = parsed.compactLyricMaxWidth ?? (typeof legacyWidth === 'number' ? legacyWidth - 144 : undefined)
+  parsed.compactLyricMaxWidth = COMPACT_LYRICS_WIDTHS.find(width => width === lyricWidth) ?? DEFAULTS.compactLyricMaxWidth
+  const savedSides = parsed.compactLyricsSides
+  const validSide = (value: unknown): value is CompactItem | 'none' => value === 'none' || COMPACT_ITEMS.some(item => item.id === value)
+  const left = validSide(savedSides?.left) ? savedSides.left : 'face'
+  const right = validSide(savedSides?.right) ? savedSides.right : 'weather'
+  parsed.compactLyricsSides = { left, right: left === right ? 'none' : right }
   if (!Array.isArray(parsed.compactItems)) {
     parsed.compactItems = ['face', 'time', 'weather']
   } else {
@@ -236,7 +264,7 @@ function normalizePanels(parsed: Partial<Preferences>): Partial<Preferences> {
   if (![0, 200, 500, 1000].includes(parsed.hoverDelay as number)) parsed.hoverDelay = 0
   if (![0, 200, 500, 1000, 2000].includes(parsed.leaveDelay as number)) parsed.leaveDelay = 0
   if (!['dots', 'text'].includes(parsed.panelIndicatorStyle ?? '')) parsed.panelIndicatorStyle = 'dots'
-  if (![14, 15, 16].includes(parsed.fontSize as number)) parsed.fontSize = 14
+  if (!FONT_SIZES.includes(parsed.fontSize as number)) parsed.fontSize = 14
   if (!PANELS.some((panel) => panel.id === parsed.lastPanel)) parsed.lastPanel = 'calendar'
   parsed.favoritePanels = Array.isArray(parsed.favoritePanels) ? parsed.favoritePanels.filter((id) => PANELS.some((panel) => panel.id === id)) : []
   if (![10, 25, 50, 100].includes(parsed.clipboardLimit as number)) parsed.clipboardLimit = 50
