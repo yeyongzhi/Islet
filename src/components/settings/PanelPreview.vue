@@ -6,6 +6,8 @@ import { PANELS, type PanelId } from '@/stores/panels'
 import OffworkPanel from '@/components/island/panels/OffworkPanel.vue'
 import ClockPanel from '@/components/island/panels/ClockPanel.vue'
 import CalculatorPanel from '@/components/island/panels/CalculatorPanel.vue'
+import DateCalendarPanel from '@/components/island/panels/DateCalendarPanel.vue'
+import MoonPanel from '@/components/island/panels/MoonPanel.vue'
 import NetspeedPanel from '@/components/island/panels/NetspeedPanel.vue'
 import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
 import { Progress } from '@/components/ui/progress'
@@ -52,6 +54,9 @@ const examples: Partial<Record<PanelId, { title?: string; value: string; detail:
       <OffworkPanel v-if="id === 'offwork'" preview class="w-full" />
       <ClockPanel v-else-if="id === 'clock'" preview class="w-full" />
       <CalculatorPanel v-else-if="id === 'calculator'" inert class="w-full" />
+      <DateCalendarPanel v-else-if="id === 'dateCalendar'" inert class="w-full" />
+      <!-- 月相为纯本地计算，可直接预览；联网面板用静态示例，不触发真实请求 -->
+      <MoonPanel v-else-if="id === 'moon'" class="w-full" />
       <NetspeedPanel v-else-if="id === 'netspeed'" preview class="w-full" />
       <div v-else-if="systemExample" class="flex h-full min-w-0 w-full items-stretch gap-4">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-1">

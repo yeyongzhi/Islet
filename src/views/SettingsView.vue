@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { toast } from 'vue-sonner'
 import { computed, onMounted, ref } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -64,16 +65,16 @@ const collapsed = ref(false)
 const windowRadius = computed(() => `${Math.min(24, Math.max(6, settings.prefs.borderRadius))}px`)
 
 function minimize() {
-  win.minimize().catch(() => {})
+  win.minimize().catch(() => toast.error('无法最小化设置窗口'))
 }
 
 function toggleMaximize() {
-  win.toggleMaximize().catch(() => {})
+  win.toggleMaximize().catch(() => toast.error('无法调整设置窗口大小'))
 }
 
 function close() {
   // Rust 侧拦截关闭：隐藏到托盘
-  win.close().catch(() => {})
+  win.close().catch(() => toast.error('无法关闭设置窗口'))
 }
 </script>
 

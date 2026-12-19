@@ -123,10 +123,14 @@ export const useRemindersStore = defineStore('reminders', () => {
     // 启动和休眠后的逾期提醒最多发送一次，不补发错过的周期。
     let previousTick = Date.now()
     watch(() => health.counters.water, () => reset('water'))
-    // 每秒随全局时钟走一次，到点即通过通知中心提醒（周期性重复直到重置）
+    // 随全局时钟跨分钟时走一次完整检查（提醒精度为分钟，避免每秒空转），到点即通过通知中心提醒（周期性重复直到重置）
+    let lastCheckedMinute = -1
     watch(
       () => island.now,
       (now) => {
+        const minuteOfDay = now.getHours() * 60 + now.getMinutes()
+        if (minuteOfDay === lastCheckedMinute) return
+        lastCheckedMinute = minuteOfDay
         health.ensureToday()
         const timestamp = now.getTime()
         for (const kind of ['sedentary', 'eyecare', 'water'] as ReminderKind[]) {

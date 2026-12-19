@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-vue-next'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import illustration from '@/assets/panel-illustrations/music.png'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
@@ -8,7 +8,11 @@ import { useMusicStore, type MediaAction } from '@/stores/music'
 
 const music = useMusicStore()
 
-onMounted(() => music.startPolling())
+let releaseMusic: (() => void) | undefined
+onActivated(() => { releaseMusic ??= music.acquirePolling() })
+function stopMusicPolling() { releaseMusic?.(); releaseMusic = undefined }
+onDeactivated(stopMusicPolling)
+onBeforeUnmount(stopMusicPolling)
 
 const hasTrack = computed(() => !!music.state?.title)
 const playerName = computed(() => {
@@ -27,7 +31,6 @@ function updateSeek(values: number[] | undefined) {
   const value = values?.[0]
   if (value === undefined) return
   seekValue.value = value
-  void music.seek(value)
 }
 
 function fmt(total: number) {
@@ -46,13 +49,13 @@ function toggle() {
 <template>
   <!-- 音乐面板：左封面 / 右曲名进度与控制（SMTC 读取本机播放器） -->
   <div class="relative flex h-full flex-col items-center justify-center gap-3 overflow-hidden">
-    <!-- 空状态：无媒体会话 -->
+    <!-- 空状态：读取中 / 无媒体会话 / 读取失败 -->
     <template v-if="!hasTrack">
       <img :src="illustration" class="size-16 object-contain" alt="" aria-hidden="true" />
       <div class="text-center">
-        <p class="text-sm font-medium">{{ music.error ? '播放器状态不可用' : '未在播放' }}</p>
+        <p class="text-sm font-medium">{{ music.error ? '播放器状态不可用' : !music.loaded ? '正在读取播放器状态…' : '未在播放' }}</p>
         <p class="mt-1 text-xs text-muted-foreground">
-          {{ music.error ? '无法读取播放器状态，请稍后重试' : '请在播放器开始播放，并启用系统媒体控制' }}
+          {{ music.error ? '无法读取播放器状态，请稍后重试' : music.loaded ? '请在播放器开始播放，并启用系统媒体控制' : '正在通过系统媒体控制读取' }}
         </p>
       </div>
       <Button v-if="music.error" variant="secondary" size="sm" @click="music.refresh()">重试</Button>
@@ -86,7 +89,8 @@ function toggle() {
           <Slider :model-value="[Math.min(displayPosition, music.state!.duration_secs)]" :max="music.state!.duration_secs" :step="1" :disabled="!music.state!.can_seek" aria-label="播放进度" @update:model-value="updateSeek" @value-commit="commitSeek" />
           <span>{{ fmt(music.state!.duration_secs) }}</span>
         </div>
-        <p v-else class="shrink-0 text-center text-xs text-muted-foreground">播放器未提供播放进度</p>
+        <p v-if="music.state!.duration_secs > 0 && !music.state!.can_seek" class="shrink-0 text-center text-xs text-muted-foreground">当前播放器不支持后台调整进度</p>
+        <p v-if="music.state!.duration_secs <= 0" class="shrink-0 text-center text-xs text-muted-foreground">播放器未提供播放进度</p>
         <div class="flex shrink-0 items-center justify-center gap-2">
           <Button variant="ghost" size="icon" class="size-7 flex-1" aria-label="上一曲" :disabled="!music.state!.can_prev" @click="music.control('prev')"><SkipBack /></Button>
           <Button size="icon" class="size-7 flex-1" :aria-label="music.state!.playing ? '暂停' : '播放'" :disabled="music.state!.playing ? !music.state!.can_pause : !music.state!.can_play" @click="toggle"><Transition name="play-state" mode="out-in"><Pause v-if="music.state!.playing" key="pause" /><Play v-else key="play" /></Transition></Button>

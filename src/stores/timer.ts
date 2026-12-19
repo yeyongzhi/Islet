@@ -18,27 +18,36 @@ export const useTimerStore = defineStore('timer', () => {
     completed.value = false
     return true
   }
+  let timer: number | undefined
+  /** 运行中才启动 tick，暂停/结束即停止，避免空闲空转 */
+  function stopTick() {
+    if (timer !== undefined) { window.clearInterval(timer); timer = undefined }
+  }
+  function tick() {
+    if (!running.value) return
+    remaining.value = timerRemaining(deadline, Date.now())
+    if (remaining.value === 0) {
+      running.value = false
+      completed.value = true
+      stopTick()
+      useNotifyStore().enqueue({ kind: 'timer', text: '倒计时结束', tone: 'good' })
+    }
+  }
   function start() {
     if (running.value) return
     if (remaining.value <= 0) remaining.value = minutes.value * 60
     deadline = Date.now() + remaining.value * 1000
     completed.value = false
     running.value = true
+    stopTick()
+    timer = window.setInterval(tick, 250)
   }
   function pause() {
     if (!running.value) return
     remaining.value = timerRemaining(deadline, Date.now())
     running.value = false
+    stopTick()
   }
-  function reset() { running.value = false; remaining.value = minutes.value * 60; completed.value = false }
-  window.setInterval(() => {
-    if (!running.value) return
-    remaining.value = timerRemaining(deadline, Date.now())
-    if (remaining.value === 0) {
-      running.value = false
-      completed.value = true
-      useNotifyStore().enqueue({ kind: 'timer', text: '倒计时结束', tone: 'good' })
-    }
-  }, 250)
+  function reset() { running.value = false; remaining.value = minutes.value * 60; completed.value = false; stopTick() }
   return { minutes, remaining, running, completed, setMinutes, start, pause, reset, format: formatTimer }
 })

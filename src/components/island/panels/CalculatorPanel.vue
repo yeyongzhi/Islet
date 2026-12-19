@@ -26,7 +26,17 @@ const entry = ref('0')
 const pending = ref<{ value: number; operator: Operator } | null>(null)
 const replaceEntry = ref(true)
 const error = ref('')
-const expression = computed(() => pending.value && `${pending.value.value} ${operators[pending.value.operator].label}`)
+const completedExpression = ref('')
+const expression = computed(() => pending.value
+  ? `${pending.value.value} ${operators[pending.value.operator].label}${replaceEntry.value ? '' : ` ${entry.value}`}`
+  : completedExpression.value || entry.value)
+const resultText = computed(() => {
+  if (error.value) return error.value
+  if (!pending.value || replaceEntry.value) return entry.value
+  const result = operators[pending.value.operator].calculate(pending.value.value, Number(entry.value))
+  if (!Number.isFinite(result)) return pending.value.operator === '/' && Number(entry.value) === 0 ? '不能除以零' : '结果超出范围'
+  return String(Number(result.toPrecision(12)))
+})
 
 function isOperator(key: string): key is Operator {
   return Object.hasOwn(operators, key)
@@ -37,6 +47,7 @@ function clear() {
   pending.value = null
   replaceEntry.value = true
   error.value = ''
+  completedExpression.value = ''
 }
 
 function calculate() {
@@ -44,6 +55,7 @@ function calculate() {
   const { value, operator } = pending.value
   const right = Number(entry.value)
   const result = operators[operator].calculate(value, right)
+  completedExpression.value = `${value} ${operators[operator].label} ${entry.value}`
   pending.value = null
   replaceEntry.value = true
   if (Number.isFinite(result)) {
@@ -58,7 +70,10 @@ function press(key: string) {
     clear()
   } else if (/^[0-9.]$/.test(key)) {
     if (error.value) clear()
-    if (replaceEntry.value) entry.value = '0'
+    if (replaceEntry.value) {
+      entry.value = '0'
+      if (!pending.value) completedExpression.value = ''
+    }
     replaceEntry.value = false
     if (key === '.') {
       if (!entry.value.includes('.')) entry.value += '.'
@@ -101,10 +116,15 @@ function handleKey(event: KeyboardEvent) {
     tabindex="0"
     @keydown="handleKey"
   >
-    <Card class="min-w-0 justify-center gap-1 rounded-lg bg-muted/50 px-2.5 py-2 shadow-none">
-      <span class="truncate text-xs text-muted-foreground" :title="expression ?? undefined">{{ expression ?? '计算器' }}</span>
-      <output class="truncate text-lg font-semibold tabular-nums" aria-label="计算结果" :title="error || entry">{{ error || entry }}</output>
-    </Card>
+    <!-- 上方算式紧凑展示（text-xs、高度随内容），结果占剩余高度 -->
+    <div class="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
+      <Card class="min-h-0 min-w-0 justify-center rounded-lg bg-muted/50 px-2.5 py-1.5 shadow-none">
+        <span class="truncate text-xs tabular-nums" aria-label="计算公式" :title="expression">{{ expression }}</span>
+      </Card>
+      <Card class="min-w-0 justify-center rounded-lg bg-muted/50 px-2.5 py-2 shadow-none">
+        <output class="truncate text-lg font-semibold tabular-nums" aria-label="计算结果" :title="resultText">{{ resultText }}</output>
+      </Card>
+    </div>
     <div class="grid min-h-0 grid-cols-4 grid-rows-5 gap-1">
       <Button
         v-for="key in keys"

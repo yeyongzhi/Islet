@@ -139,3 +139,35 @@ export async function fetchWeather(city: string, selected?: WeatherLocation | nu
     airQuality: await airRequest,
   }
 }
+
+export interface SunTimesBundle {
+  city: string
+  /** 当天日期 YYYY-MM-DD */
+  date: string
+  /** HH:MM */
+  sunrise: string
+  /** HH:MM */
+  sunset: string
+  /** 白昼时长（秒） */
+  daylightSec: number
+}
+
+/** 日出日落（与天气共用 Open-Meteo 与城市配置，请求体很小） */
+export async function fetchSunTimes(city: string, selected?: WeatherLocation | null): Promise<SunTimesBundle> {
+  const loc = selected ?? (await searchCities(city))[0]
+  if (!loc) throw new Error(`未找到城市「${city}」`)
+  const url =
+    `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}` +
+    '&daily=sunrise,sunset,daylight_duration&forecast_days=1&timezone=auto'
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error('日出日落请求失败，请稍后重试')
+  const d = (await res.json()) as { daily: { time: string[]; sunrise: string[]; sunset: string[]; daylight_duration: number[] } }
+  const short = (value: string | undefined) => (value?.includes('T') ? value.slice(11, 16) : value ?? '--:--')
+  return {
+    city: loc.name,
+    date: d.daily.time[0] ?? '',
+    sunrise: short(d.daily.sunrise[0]),
+    sunset: short(d.daily.sunset[0]),
+    daylightSec: d.daily.daylight_duration[0] ?? 0,
+  }
+}

@@ -1,10 +1,11 @@
 <script lang="ts" setup>
-import { Copy, Pin, Trash2 } from 'lucide-vue-next'
+import { Copy, Pause, Pin, Play, Trash2 } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSettingsStore } from '@/stores/settings'
 import {
   AlertDialog,
@@ -41,6 +42,22 @@ async function copyItem(text: string) {
         <Badge variant="secondary">{{ clipboard.items.length }} 条</Badge>
         <span v-if="clipboard.error || !settings.prefs.clipboardEnabled" class="text-xs text-muted-foreground">{{ clipboard.error || '已暂停' }}</span>
         <Button v-if="clipboard.error" size="sm" class="h-7 text-xs" @click="clipboard.retry()">重试</Button>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <!-- 暂停/恢复：与设置页「记录剪贴板」开关共用同一偏好，跨窗口同步 -->
+            <Button
+              variant="ghost"
+              size="icon"
+              class="size-7 shrink-0"
+              :aria-label="settings.prefs.clipboardEnabled ? '暂停记录剪贴板' : '恢复记录剪贴板'"
+              @click="settings.set('clipboardEnabled', !settings.prefs.clipboardEnabled)"
+            >
+              <Pause v-if="settings.prefs.clipboardEnabled" />
+              <Play v-else />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{{ settings.prefs.clipboardEnabled ? '暂停记录剪贴板' : '恢复记录剪贴板' }}</TooltipContent>
+        </Tooltip>
       </div>
       <Input v-model="query" class="h-7 min-w-0 flex-1 text-xs" aria-label="搜索剪贴板历史" placeholder="搜索历史" />
       <AlertDialog>

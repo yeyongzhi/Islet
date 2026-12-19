@@ -26,9 +26,11 @@ import EventsEditor from '@/components/settings/EventsEditor.vue'
 import PomodoroSettings from '@/components/settings/PomodoroSettings.vue'
 import QuickstartEditor from '@/components/settings/QuickstartEditor.vue'
 import GalleryEditor from '@/components/settings/GalleryEditor.vue'
+import HolidayPlanEditor from '@/components/settings/HolidayPlanEditor.vue'
 import {
   PANELS,
   PANEL_CATEGORY_ORDER,
+  PANEL_COMBOS,
   PANEL_OPTIONS,
   type PanelId,
 } from '@/stores/panels'
@@ -226,6 +228,28 @@ function joinDateLabel() {
 /** 当前详情卡的选项与元信息 */
 const detailOptions = computed(() => (detailId.value ? optionsOf(detailId.value) : []))
 const detailMeta = computed(() => (detailId.value ? PANELS.find((p) => p.id === detailId.value) : null))
+
+// —— 最近使用（来自灵动岛实际切换，重启保留；已关闭面板不展示） ——
+const recentRows = computed(() => {
+  const disabled = new Set(settings.prefs.disabledPanels)
+  return settings.prefs.recentPanels
+    .filter((id) => PANELS.some((panel) => panel.id === id && !disabled.has(id)))
+    .map((id) => PANELS.find((panel) => panel.id === id)!)
+    .filter(Boolean)
+    .slice(0, 5)
+})
+
+// —— 推荐组合：预览包含项，确认后仅启用成员，不关闭或重排已有面板；重复应用幂等 ——
+const pendingCombo = ref<typeof PANEL_COMBOS[number] | null>(null)
+function applyCombo(combo: typeof PANEL_COMBOS[number]) {
+  const disabled = new Set(settings.prefs.disabledPanels)
+  for (const id of combo.panels) disabled.delete(id)
+  settings.set('disabledPanels', [...disabled])
+  pendingCombo.value = null
+}
+function comboMembers(combo: typeof PANEL_COMBOS[number]) {
+  return combo.panels.map((id) => PANELS.find((panel) => panel.id === id)!).filter(Boolean)
+}
 </script>
 
 <template>
@@ -256,7 +280,7 @@ const detailMeta = computed(() => (detailId.value ? PANELS.find((p) => p.id === 
       </div>
     </div>
     <ScrollArea class="min-h-0 flex-1" type="auto">
-      <div class="flex min-w-0 flex-col gap-4 px-6 pb-5" :class="view === 'list' ? 'pt-1' : 'max-w-[39rem] pt-5'">
+      <div class="flex min-w-0 flex-col gap-4 px-6 pb-5" :class="view === 'list' ? 'pt-1' : view === 'detail' ? 'max-w-[39rem] pt-5' : 'w-full pt-5'">
         <!-- 卡片详情页：独立编辑设置 + 实时预览 -->
         <template v-if="view === 'detail' && detailId">
           <div class="flex items-center gap-2">
@@ -278,6 +302,7 @@ const detailMeta = computed(() => (detailId.value ? PANELS.find((p) => p.id === 
           <CountdownEditor v-else-if="detailId === 'countdown'" />
           <QuickstartEditor v-else-if="detailId === 'quickstart'" />
           <PomodoroSettings v-else-if="detailId === 'pomodoro'" />
+          <HolidayPlanEditor v-else-if="detailId === 'holiday'" />
           <div v-if="detailId === 'water'" class="flex items-center justify-between gap-3 rounded-lg border p-3"><span class="text-sm">每日目标杯数</span><Select :model-value="String(settings.prefs.waterGoal)" @update:model-value="v => settings.set('waterGoal', Number(v))"><SelectTrigger class="w-28" aria-label="每日目标杯数"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="n in [4, 6, 8, 10, 12]" :key="n" :value="String(n)">{{ n }} 杯</SelectItem></SelectGroup></SelectContent></Select></div>
           <div
             v-if="detailOptions.length"
@@ -386,6 +411,50 @@ const detailMeta = computed(() => (detailId.value ? PANELS.find((p) => p.id === 
         </template>
 
         <template v-else>
+          <!-- 最近使用：灵动岛中实际切换过的面板，为空时不显示 -->
+          <section v-if="recentRows.length && !query.trim()" class="flex flex-col gap-2">
+            <h3 class="flex items-baseline gap-2 text-base font-semibold">
+              最近使用
+              <span class="text-xs font-normal text-muted-foreground">在灵动岛中切换过的卡片</span>
+            </h3>
+            <div class="flex flex-wrap gap-2">
+              <Button v-for="panel in recentRows" :key="panel.id" variant="outline" size="sm" class="h-8 gap-1.5 text-xs" :aria-label="`查看 ${panel.label} 设置`" @click="openDetail(panel.id)">
+                <PanelIllustration :id="panel.id" class="size-4 object-contain" />
+                {{ panel.label }}
+              </Button>
+            </div>
+          </section>
+
+          <!-- 推荐组合：预览包含项，确认后应用；保留已有启用项与排序 -->
+          <section v-if="!query.trim()" class="flex flex-col gap-2">
+            <h3 class="flex items-baseline gap-2 text-base font-semibold">
+              推荐组合
+              <span class="text-xs font-normal text-muted-foreground">一键启用一组卡片，不影响其他卡片</span>
+            </h3>
+            <div class="grid grid-cols-3 gap-2.5">
+              <div v-for="combo in PANEL_COMBOS" :key="combo.id" class="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
+                <p class="text-sm font-medium">{{ combo.label }}</p>
+                <p class="text-xs text-muted-foreground/80">{{ combo.desc }}</p>
+                <p class="truncate text-xs text-muted-foreground" :title="comboMembers(combo).map(m => m.label).join('、')">包含：{{ comboMembers(combo).map(m => m.label).join('、') }}</p>
+                <Button size="sm" variant="outline" class="w-fit" :aria-label="`应用${combo.label}组合`" @click="pendingCombo = combo">应用</Button>
+              </div>
+            </div>
+            <AlertDialog :open="!!pendingCombo" @update:open="(value: boolean) => { if (!value) pendingCombo = null }">
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>应用「{{ pendingCombo?.label }}」组合？</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    将启用：{{ pendingCombo ? comboMembers(pendingCombo).map(m => m.label).join('、') : '' }}。已启用的卡片与排序保持不变，可随时在列表中关闭。
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>取消</AlertDialogCancel>
+                  <AlertDialogAction @click="pendingCombo && applyCombo(pendingCombo)">应用</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </section>
+
           <section
             v-for="group in groups"
             :key="group.category"

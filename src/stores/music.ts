@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 
 export interface MediaState {
   title: string
@@ -38,7 +38,9 @@ export const useMusicStore = defineStore('music', () => {
   const thumbnail = ref<string | null>(null)
   const error = ref('')
   const controlError = ref('')
-  const lyrics = ref<LyricLine[]>([])
+  /** 首次状态读取是否已完成（区分「正在读取」与「未在播放」） */
+  const loaded = ref(false)
+  const lyrics = shallowRef<LyricLine[]>([])
   const lyricStatus = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
   const currentLyricIndex = computed(() => {
     const position = state.value?.position_secs ?? 0
@@ -51,6 +53,8 @@ export const useMusicStore = defineStore('music', () => {
   const lyricCache = new Map<string, LyricLine[]>()
   let lyricGeneration = 0
   let timer: number | undefined
+  let fullUsers = 0
+  let faceUsers = 0
   let lastTitle = ''
   let thumbnailRequest = ''
   let thumbnailAttemptAt = 0
@@ -59,6 +63,8 @@ export const useMusicStore = defineStore('music', () => {
   let positionBase = 0
   let positionAt = 0
   let lastPoll = 0
+  /** 连续空媒体会话次数：超过阈值后退避刷新，避免无播放器时高频轮询 */
+  let emptyStreak = 0
   let polling = false
   let seeking = false
   let seekGeneration = 0
@@ -94,12 +100,15 @@ export const useMusicStore = defineStore('music', () => {
         lastReportedPosition = reported
         next.position_secs = next.duration_secs > 0 ? Math.min(positionBase, next.duration_secs) : positionBase
       } else {
+        emptyStreak++
         lastTrack = ''
         lastReportedPosition = null
         positionBase = 0
       }
+      if (next) emptyStreak = 0
       state.value = next
       error.value = ''
+      loaded.value = true
       const sameLyricTrack = next && lyricKey && lastTitle === JSON.stringify([next.player, next.title, next.artist, next.title_only])
       const nextLyricKey = next?.netease_track_id ? `${next.player}:${next.netease_track_id}` : sameLyricTrack ? lyricKey : ''
       if (nextLyricKey !== lyricKey) {
@@ -137,18 +146,33 @@ export const useMusicStore = defineStore('music', () => {
       }
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e)
+      loaded.value = true
     } finally { polling = false }
   }
 
-  /** 启动轮询（音乐面板首次挂载时调用），之后保持常驻以驱动进度条 */
-  function startPolling() {
-    if (timer !== undefined) return
+  function updatePolling() {
+    window.clearInterval(timer)
+    timer = undefined
+    if (!fullUsers && !faceUsers) return
     void refresh()
     timer = window.setInterval(() => {
       const now = performance.now()
-      if (state.value?.playing) state.value.position_secs = currentPosition(now)
-      if (now - lastPoll >= 1000) { lastPoll = now; void refresh() }
-    }, 250)
+      if (fullUsers && state.value?.playing) state.value.position_secs = currentPosition(now)
+      if (now - lastPoll >= (emptyStreak >= 3 ? 15000 : fullUsers ? 1000 : 5000)) { lastPoll = now; void refresh() }
+    }, fullUsers ? 250 : 5000)
+  }
+  function acquirePolling(faceOnly = false) {
+    if (faceOnly) faceUsers++
+    else fullUsers++
+    updatePolling()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      if (faceOnly) faceUsers--
+      else fullUsers--
+      updatePolling()
+    }
   }
 
   function control(action: MediaAction) {
@@ -188,5 +212,5 @@ export const useMusicStore = defineStore('music', () => {
     return seekTask
   }
 
-  return { state, thumbnail, error, controlError, lyrics, currentLyric, currentLyricIndex, lyricStatus, startPolling, refresh, control, seek }
+  return { state, thumbnail, error, controlError, loaded, lyrics, currentLyric, currentLyricIndex, lyricStatus, acquirePolling, refresh, control, seek }
 })

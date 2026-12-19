@@ -57,6 +57,8 @@ export interface Preferences {
   compactWeatherIcon: boolean
   compactPositions: Partial<Record<CompactItem, number>>
   animationCurve: 'smooth' | 'ease-in' | 'ease-out' | 'ease-in-out'
+  /** 全局快捷键（"Ctrl+Alt+I" 形式；空字符串 = 未设置） */
+  hotkeys: { toggle: string; settings: string }
   reminderShake: boolean
   expandMode: 'hover' | 'click'
   hoverDelay: number
@@ -69,6 +71,10 @@ export interface Preferences {
   rememberPanel: boolean
   lastPanel: PanelId
   favoritePanels: PanelId[]
+  /** 最近实际切换的面板（去重倒序，最多 5 条；重启保留） */
+  recentPanels: PanelId[]
+  /** 最近一次成功导出的时间（ISO 字符串；失败与取消不写入） */
+  lastExportAt: string
   hideOnFullscreen: boolean
   maximizedDisplayMode: WindowDisplayMode
   fullscreenDisplayMode: WindowDisplayMode
@@ -162,6 +168,7 @@ const DEFAULTS: Preferences = {
   compactWeatherIcon: false,
   compactPositions: {},
   animationCurve: 'smooth',
+  hotkeys: { toggle: 'Ctrl+Alt+I', settings: '' },
   reminderShake: true,
   expandMode: 'hover',
   hoverDelay: 0,
@@ -174,6 +181,8 @@ const DEFAULTS: Preferences = {
   rememberPanel: false,
   lastPanel: 'calendar',
   favoritePanels: [],
+  recentPanels: [],
+  lastExportAt: '',
   hideOnFullscreen: false,
   maximizedDisplayMode: 'normal',
   fullscreenDisplayMode: 'normal',
@@ -260,6 +269,12 @@ function normalizePanels(parsed: Partial<Preferences>): Partial<Preferences> {
     parsed.compactItems = [...new Set(parsed.compactItems.filter((id) => known.has(id)))]
   }
   if (!['smooth', 'ease-in', 'ease-out', 'ease-in-out'].includes(parsed.animationCurve ?? '')) parsed.animationCurve = 'smooth'
+  // 全局快捷键：缺失时沿用旧版固定热键 Ctrl+Alt+I
+  const savedHotkeys = (parsed as { hotkeys?: { toggle?: unknown; settings?: unknown } }).hotkeys
+  parsed.hotkeys = {
+    toggle: typeof savedHotkeys?.toggle === 'string' ? savedHotkeys.toggle : 'Ctrl+Alt+I',
+    settings: typeof savedHotkeys?.settings === 'string' ? savedHotkeys.settings : '',
+  }
   if (!['hover', 'click'].includes(parsed.expandMode ?? '')) parsed.expandMode = 'hover'
   if (![0, 200, 500, 1000].includes(parsed.hoverDelay as number)) parsed.hoverDelay = 0
   if (![0, 200, 500, 1000, 2000].includes(parsed.leaveDelay as number)) parsed.leaveDelay = 0
@@ -267,6 +282,11 @@ function normalizePanels(parsed: Partial<Preferences>): Partial<Preferences> {
   if (!FONT_SIZES.includes(parsed.fontSize as number)) parsed.fontSize = 14
   if (!PANELS.some((panel) => panel.id === parsed.lastPanel)) parsed.lastPanel = 'calendar'
   parsed.favoritePanels = Array.isArray(parsed.favoritePanels) ? parsed.favoritePanels.filter((id) => PANELS.some((panel) => panel.id === id)) : []
+  // 最近使用面板：仅保留已知面板，去重并限制条数
+  parsed.recentPanels = Array.isArray(parsed.recentPanels)
+    ? [...new Set(parsed.recentPanels.filter((id) => PANELS.some((panel) => panel.id === id)))].slice(0, 5)
+    : []
+  if (typeof parsed.lastExportAt !== 'string') parsed.lastExportAt = ''
   if (![10, 25, 50, 100].includes(parsed.clipboardLimit as number)) parsed.clipboardLimit = 50
   if (![0, 30, 60, 1440].includes(parsed.clipboardRetentionMinutes as number)) parsed.clipboardRetentionMinutes = 0
   if (![5, 10, 15, 20, 25].includes(parsed.diskWarningPercent as number)) parsed.diskWarningPercent = 20
@@ -358,7 +378,7 @@ export const useSettingsStore = defineStore('settings', () => {
       : p.fontFamily ? `${JSON.stringify(p.fontFamily)}, system-ui, sans-serif` : '"Islet MiSans", system-ui, sans-serif'
     root.style.setProperty('--island-opacity', `${p.backgroundOpacity}%`)
     root.style.setProperty('--radius', `${p.borderRadius}px`)
-    // 设置窗口按档位缩放字号；岛窗口在自身视图中固定 13px 紧凑基准
+    // 设置窗口按档位缩放字号；岛窗口在自身视图中管理 rem 基准。
     if (isSettingsWindow) {
       root.style.fontSize = `${(16 * p.fontSize) / 14}px`
     }

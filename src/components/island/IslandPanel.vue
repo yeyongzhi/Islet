@@ -10,7 +10,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ScrollArea } from '@/components/ui/scroll-area'
 const CalendarPanel = defineAsyncComponent(() => import('./panels/CalendarPanel.vue'))
+const DateCalendarPanel = defineAsyncComponent(() => import('./panels/DateCalendarPanel.vue'))
 const ClipboardPanel = defineAsyncComponent(() => import('./panels/ClipboardPanel.vue'))
 const ClockPanel = defineAsyncComponent(() => import('./panels/ClockPanel.vue'))
 const CountdownPanel = defineAsyncComponent(() => import('./panels/CountdownPanel.vue'))
@@ -41,12 +45,18 @@ const StopwatchPanel = defineAsyncComponent(() => import('./panels/StopwatchPane
 const QrCodePanel = defineAsyncComponent(() => import('./panels/QrCodePanel.vue'))
 const NotificationHistoryPanel = defineAsyncComponent(() => import('./panels/NotificationHistoryPanel.vue'))
 const WindowsControlsPanel = defineAsyncComponent(() => import('./panels/WindowsControlsPanel.vue'))
+const SunPanel = defineAsyncComponent(() => import('./panels/SunPanel.vue'))
+const HolidayPanel = defineAsyncComponent(() => import('./panels/HolidayPanel.vue'))
+const MoonPanel = defineAsyncComponent(() => import('./panels/MoonPanel.vue'))
+const GpuPanel = defineAsyncComponent(() => import('./panels/GpuPanel.vue'))
+const ColorPickerPanel = defineAsyncComponent(() => import('./panels/ColorPickerPanel.vue'))
+const CoffeePanel = defineAsyncComponent(() => import('./panels/CoffeePanel.vue'))
 import PanelIllustration from '@/components/island/PanelIllustration.vue'
 import { PANELS, usePanelsStore, type PanelId } from '@/stores/panels'
 import { useIslandStore } from '@/stores/island'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { useSettingsStore } from '@/stores/settings'
 import { useNotifyStore, type NotifyItem } from '@/stores/notify'
+import { panelCollapseKey } from '@/lib/panelCollapse'
 
 const panels = usePanelsStore()
 const island = useIslandStore()
@@ -60,6 +70,7 @@ const PANEL_COMPONENTS: Record<PanelId, Component> = {
   power: PowerPanel,
   units: UnitsPanel,
   calculator: CalculatorPanel,
+  colorPicker: ColorPickerPanel,
   worldClock: WorldClockPanel,
   snippets: SnippetsPanel,
   stopwatch: StopwatchPanel,
@@ -67,11 +78,16 @@ const PANEL_COMPONENTS: Record<PanelId, Component> = {
   notificationHistory: NotificationHistoryPanel,
   windowsControls: WindowsControlsPanel,
   calendar: CalendarPanel,
+  dateCalendar: DateCalendarPanel,
   clock: ClockPanel,
   progress: ProgressPanel,
   countdown: CountdownPanel,
   weather: WeatherPanel,
+  sun: SunPanel,
+  holiday: HolidayPanel,
+  moon: MoonPanel,
   monitor: MonitorPanel,
+  gpu: GpuPanel,
   netspeed: NetspeedPanel,
   disks: DisksPanel,
   sysinfo: SysinfoPanel,
@@ -85,10 +101,12 @@ const PANEL_COMPONENTS: Record<PanelId, Component> = {
   water: WaterPanel,
   toilet: ToiletPanel,
   eyecare: EyecarePanel,
+  coffee: CoffeePanel,
 }
 
 const props = defineProps<{ pinned: boolean; open: boolean; notification: NotifyItem | null; notificationIcon?: Component; previewId?: PanelId; renderContent?: boolean }>()
-const emit = defineEmits<{ drag: [event: PointerEvent]; togglePin: [] }>()
+const emit = defineEmits<{ drag: [event: PointerEvent]; togglePin: []; collapse: [] }>()
+provide(panelCollapseKey, () => emit('collapse'))
 
 const MAX_INDICATOR_DOTS = 13
 const indicatorPanels = computed(() => {
@@ -101,13 +119,22 @@ const panelRoot = ref<HTMLElement | null>(null)
 provide(panelBoundaryKey, panelRoot)
 const panelMenuTrigger = ref<InstanceType<typeof Button> | null>(null)
 const panelMenuHeight = ref(120)
+const panelSwitcherOpen = ref(false)
+/** 搜索列表可用高度 = 菜单空间 - 搜索输入框（36px）；滚动由 ScrollArea 视口承担 */
+const switcherListHeight = computed(() => Math.max(0, panelMenuHeight.value - 36))
 function updatePanelMenuHeight(open: boolean) {
+  panelSwitcherOpen.value = open
   if (!open) return
   const trigger = panelMenuTrigger.value?.$el as HTMLElement | undefined
   if (!trigger || !panelRoot.value) return
   const bounds = trigger.getBoundingClientRect()
   const panelBounds = panelRoot.value.getBoundingClientRect()
   panelMenuHeight.value = Math.max(0, Math.min(192, panelBounds.bottom - bounds.bottom - 20))
+}
+/** 选择后切换并关闭；焦点由 Popover 自动返回触发按钮 */
+function choosePanel(id: PanelId) {
+  panels.select(id)
+  panelSwitcherOpen.value = false
 }
 const activePanel = computed(() => PANELS.find((panel) => panel.id === (props.previewId ?? panels.activeId)))
 
@@ -194,22 +221,35 @@ async function hideIsland() {
         <Button variant="ghost" size="xs" class="px-1" @pointerdown.stop @click.stop="notify.snooze()">稍后</Button>
         <Button variant="ghost" size="xs" class="px-1" @pointerdown.stop @click.stop="notify.dismiss()">关闭</Button>
       </div>
-      <DropdownMenu v-if="settings.prefs.quickPanelSwitch" @update:open="updatePanelMenuHeight">
-        <DropdownMenuTrigger as-child>
-          <Button ref="panelMenuTrigger" variant="ghost" class="absolute left-0 top-0 h-8 max-w-[6.25rem] justify-start gap-1 px-1 text-xs font-semibold" :aria-label="`选择面板，当前：${activePanel?.label ?? '面板'}`" @pointerdown.stop>
+      <!-- 可搜索的面板切换入口：受控 Popover + Command（官方 Combobox 组合），支持名称与描述搜索；选择后关闭 -->
+      <Popover v-if="settings.prefs.quickPanelSwitch" :open="panelSwitcherOpen" @update:open="updatePanelMenuHeight">
+        <PopoverTrigger as-child>
+          <Button ref="panelMenuTrigger" variant="ghost" class="absolute left-0 top-0 h-8 max-w-[6.25rem] justify-start gap-1 px-1 text-xs font-semibold" :aria-label="`选择面板，当前：${activePanel?.label ?? '面板'}`" aria-haspopup="listbox" :aria-expanded="panelSwitcherOpen" @pointerdown.stop>
             <PanelIllustration v-if="activePanel" :id="activePanel.id" class="size-4 shrink-0 object-contain" />
             <span class="truncate">{{ activePanel?.label }}</span>
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="bottom" :avoid-collisions="false" class="w-44 overflow-hidden">
-          <ScrollArea class="max-h-[var(--panel-menu-height)] [&_[data-slot=scroll-area-viewport]]:max-h-[var(--panel-menu-height)]" :style="{ '--panel-menu-height': `${panelMenuHeight}px` }">
-            <DropdownMenuItem v-for="panel in panels.visiblePanels" :key="panel.id" @select="panels.select(panel.id)">
-              <PanelIllustration :id="panel.id" class="size-4 object-contain" />
-              {{ panel.label }}<span v-if="settings.prefs.favoritePanels.includes(panel.id)" aria-label="已收藏">★</span><span v-if="panels.activeId === panel.id" class="ml-auto">✓</span>
-            </DropdownMenuItem>
-          </ScrollArea>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </PopoverTrigger>
+        <PopoverContent align="start" side="bottom" :avoid-collisions="false" class="w-44 overflow-hidden p-0" :style="{ maxHeight: `${panelMenuHeight}px` }">
+          <Command>
+            <CommandInput class="h-9" placeholder="搜索面板" aria-label="搜索面板" />
+            <!-- 列表滚动使用 ScrollArea 组件滚动条：高度变量绑定在 ScrollArea 根元素上，随 DOM 继承到视口 -->
+            <CommandList class="overflow-hidden" :style="{ maxHeight: `${switcherListHeight}px` }">
+              <ScrollArea class="switcher-scroll w-full" :style="{ '--switcher-list-h': `${switcherListHeight}px` }">
+                <CommandEmpty class="py-3 text-center text-xs text-muted-foreground">没有匹配的面板</CommandEmpty>
+                <CommandGroup>
+                  <CommandItem v-for="panel in panels.visiblePanels" :key="panel.id" :value="`${panel.label} ${panel.desc}`" @select="choosePanel(panel.id)">
+                    <PanelIllustration :id="panel.id" class="size-4 object-contain" />
+                    <span class="min-w-0 truncate">{{ panel.label }}<span v-if="settings.prefs.favoritePanels.includes(panel.id)" aria-label="已收藏">★</span></span>
+                    <!-- 描述参与搜索（不占视觉空间） -->
+                    <span class="sr-only">{{ panel.desc }}</span>
+                    <span v-if="panels.activeId === panel.id" class="ml-auto">✓</span>
+                  </CommandItem>
+                </CommandGroup>
+              </ScrollArea>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
       <div v-else class="absolute left-1 flex max-w-[6rem] items-center gap-1 text-xs font-semibold" :title="activePanel?.label">
         <PanelIllustration v-if="activePanel" :id="activePanel.id" class="size-4 shrink-0 object-contain" />
         <span class="truncate">{{ activePanel?.label }}</span>
@@ -313,7 +353,7 @@ async function hideIsland() {
           @click="panels.select(p.id)"
         >
           <span
-            class="block rounded-full transition-all"
+            class="block rounded-full transition-[width,height,background-color]"
             :class="panels.activeId === p.id ? 'h-1.5 w-4 bg-foreground' : 'size-1.5 bg-muted-foreground/40 hover:bg-muted-foreground/70'"
           />
         </Button>
@@ -324,6 +364,10 @@ async function hideIsland() {
 </template>
 
 <style scoped>
+/* ScrollArea 视口的最大高度：变量定义在 .switcher-scroll 根元素上（内联），继承到视口 */
+.switcher-scroll :deep([data-slot='scroll-area-viewport']) {
+  max-height: var(--switcher-list-h);
+}
 .panel-content :deep([data-slot='button']) {
   transition: transform 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }

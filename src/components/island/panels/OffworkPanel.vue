@@ -4,7 +4,7 @@ import { BriefcaseBusiness, CalendarDays, Coffee, Wallet } from 'lucide-vue-next
 import { useIslandStore } from '@/stores/island'
 import { useSettingsStore } from '@/stores/settings'
 import { PANEL_OPTIONS } from '@/stores/panels'
-import { formatOffworkCountdown } from '@/lib/offworkCountdown'
+import { formatShiftCountdown, shiftProgress, shiftWindow } from '@/lib/offworkCountdown'
 import { Progress } from '@/components/ui/progress'
 
 const island = useIslandStore()
@@ -13,18 +13,27 @@ const props = defineProps<{ preview?: boolean }>()
 // 设置预览使用与预览标题相同的固定时间，不影响真实计时。
 const now = computed(() => props.preview ? new Date(2026, 10, 25, 10, 8, 30) : island.now)
 
-function offworkOption(key: string) {
+function offworkOption(key: string): string {
   const definition = PANEL_OPTIONS.offwork.find(option => option.key === key)
   return String(settings.getPanelOption('offwork', key, definition?.default ?? ''))
 }
 
 const startTime = computed(() => offworkOption('startTime'))
 const endTime = computed(() => offworkOption('endTime'))
+const nextDay = computed(() => settings.getPanelOption<boolean>('offwork', 'endTimeNextDay', false) === true)
 const payday = computed(() => Number(offworkOption('payday')))
 const joinDate = computed(() => offworkOption('joinDate'))
 
+/** 班次窗口：勾选「下班时间为次日」后按跨午夜计算，夜班归属上一开始日 */
+const shift = computed(() => shiftWindow(now.value, startTime.value, endTime.value, nextDay.value))
+const invalidShift = computed(() => shift.value.invalidSameTime)
+const finished = computed(() => shift.value.phase === 'after' && !invalidShift.value)
+const offwork = computed(() => invalidShift.value ? '—' : formatShiftCountdown(now.value, shift.value))
+const workProgress = computed(() => shiftProgress(now.value, shift.value))
+
+/** 休息日判断按班次归属日（夜班午夜后仍归属上一开始日） */
 const isRestDay = computed(() => {
-  const date = now.value
+  const date = shift.value.shiftDate
   const day = date.getDay()
   const mode: string = settings.getPanelOption<string>('offwork', 'workMode', 'double')
   if (mode === 'custom') return settings.getPanelOption('offwork', `rest${day}`, day === 0 || day === 6) === true
@@ -40,15 +49,12 @@ const isRestDay = computed(() => {
   return true
 })
 
-/** 距下班 */
-const offwork = computed(() => formatOffworkCountdown(now.value, endTime.value))
-const finished = computed(() => offwork.value.startsWith('已下班'))
-const workProgress = computed(() => {
-  const toMinutes = (time: string) => { const [h, m] = time.split(':').map(Number); return (h ?? 0) * 60 + (m ?? 0) }
-  const start = toMinutes(startTime.value), end = toMinutes(endTime.value)
-  if (end <= start) return null
-  const current = now.value.getHours() * 60 + now.value.getMinutes() + now.value.getSeconds() / 60
-  return Math.max(0, Math.min(100, (current - start) / (end - start) * 100))
+/** 班次提示：班前/班中/结束后均有确定文案 */
+const shiftHint = computed(() => {
+  if (invalidShift.value) return '上下班时间相同，请在设置中调整'
+  if (shift.value.phase === 'before') return `距上班 ${startTime.value}`
+  if (shift.value.phase === 'during' && nextDay.value) return `夜班 ${startTime.value}–次日 ${endTime.value}`
+  return ''
 })
 
 /** 距发薪日 */
@@ -83,10 +89,12 @@ const tenureText = computed(() => {
         <p class="text-xs text-muted-foreground">慢下来，享受自己的时间</p>
       </template>
       <template v-else>
-        <div class="flex min-w-0 items-center justify-between gap-1 text-xs text-muted-foreground"><p class="flex min-w-0 items-center gap-1.5"><BriefcaseBusiness class="size-4 shrink-0" />距下班</p><span class="shrink-0 tabular-nums">{{ endTime }}</span></div>
+        <div class="flex min-w-0 items-center justify-between gap-1 text-xs text-muted-foreground"><p class="flex min-w-0 items-center gap-1.5"><BriefcaseBusiness class="size-4 shrink-0" />{{ shift.phase === 'before' && !invalidShift ? '距上班' : '距下班' }}</p><span class="shrink-0 tabular-nums">{{ endTime }}</span></div>
         <div class="flex min-w-0 flex-col gap-1.5 pb-1">
-          <p class="text-3xl font-semibold leading-tight tabular-nums">{{ offwork }}</p>
-          <p v-if="finished" class="text-xs text-muted-foreground">今天辛苦了，好好休息</p>
+          <p class="text-3xl font-semibold leading-tight tabular-nums" :class="invalidShift ? 'text-base font-medium text-muted-foreground' : ''">{{ offwork }}</p>
+          <p v-if="invalidShift" class="text-xs text-muted-foreground">{{ shiftHint }}</p>
+          <p v-else-if="finished" class="text-xs text-muted-foreground">今天辛苦了，好好休息</p>
+          <p v-else-if="shiftHint" class="text-xs text-muted-foreground">{{ shiftHint }}</p>
           <template v-else-if="workProgress !== null"><Progress :model-value="workProgress" class="h-1.5" aria-label="今日工作进度" /><p class="text-xs text-muted-foreground">今日工作 {{ Math.round(workProgress) }}%</p></template>
         </div>
       </template>

@@ -1,13 +1,15 @@
 <script lang="ts" setup>
 import { compactDisplayWidth } from '@/lib/compactLayout'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import HotkeyField from '@/components/settings/HotkeyField.vue'
 import { useSettingsStore, PANEL_SIZES, type CompactStyle, type IslandEdge, type PanelIndicatorStyle, type WindowDisplayMode } from '@/stores/settings'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
@@ -25,14 +27,21 @@ const autoStartBusy = ref(false)
 const monitors = ref<Array<{ id: string; label: string }>>([])
 const monitorError = ref('')
 const changingMonitor = ref(false)
-const hotkeyAvailable = ref<boolean | null>(null)
+const hotkeyStatus = ref<Record<string, boolean> | null>(null)
+
+function refreshHotkeyStatus() {
+  window.setTimeout(async () => {
+    try { hotkeyStatus.value = await invoke<Record<string, boolean>>('get_hotkey_status') } catch { hotkeyStatus.value = null }
+  }, 500)
+}
+watch(() => [settings.prefs.hotkeys.toggle, settings.prefs.hotkeys.settings], refreshHotkeyStatus)
 const systemFonts = ref<string[]>([])
 const fontError = ref('')
 
 onMounted(async () => {
   try { systemFonts.value = await invoke<string[]>('list_system_fonts') } catch { fontError.value = '无法读取系统字体，当前字体设置仍会保留' }
   try { monitors.value = await invoke<Array<{ id: string; label: string }>>('list_island_monitors') } catch { monitorError.value = '无法读取显示器列表' }
-  try { hotkeyAvailable.value = await invoke<boolean>('restore_hotkey_available') } catch { hotkeyAvailable.value = false }
+  try { hotkeyStatus.value = await invoke<Record<string, boolean>>('get_hotkey_status') } catch { hotkeyStatus.value = null }
   try {
     autoStart.value = await invoke<boolean>('plugin:autostart|is_enabled')
   } catch {
@@ -62,6 +71,26 @@ async function selectMonitor(name: string) {
     monitorError.value = ''
   } catch { monitorError.value = '切换显示器失败，请重试' }
   finally { changingMonitor.value = false }
+}
+
+// —— 重置位置：回主显示器顶部居中；失败提示错误，不伪造成功 ——
+const resettingPosition = ref(false)
+async function resetPosition() {
+  if (resettingPosition.value) return
+  resettingPosition.value = true
+  try {
+    const result = await invoke<{ edge: IslandEdge; offset: number; monitor: string }>('reset_island_position')
+    settings.set('showOnAllMonitors', false)
+    settings.set('monitorName', result.monitor)
+    settings.updateIslandLayout(result.edge, result.offset)
+    screen.value = await invoke<{ width: number; height: number }>('get_screen_size')
+    monitorError.value = ''
+    toast('已重置到主显示器顶部居中')
+  } catch {
+    monitorError.value = '重置位置失败，请重试'
+  } finally {
+    resettingPosition.value = false
+  }
 }
 
 // —— 停靠位置与沿边偏移 ——
@@ -207,7 +236,26 @@ async function setAutoStart(enabled: boolean) {
         </Tabs>
       </div>
       <p class="text-xs text-muted-foreground">最大化窗口按灵动岛所在显示器检测；独占全屏由 Windows 系统状态识别。</p>
-      <p class="text-xs text-muted-foreground">{{ hotkeyAvailable === null ? '正在检查恢复快捷键…' : hotkeyAvailable ? '恢复灵动岛：Ctrl + Alt + I；也可从系统托盘恢复。' : '恢复快捷键注册失败或被占用，请使用系统托盘恢复。' }}</p>
+      <div class="flex flex-col gap-2.5 rounded-lg border border-border p-3">
+        <p class="text-xs font-semibold">全局快捷键</p>
+        <HotkeyField
+          label="显示 / 隐藏灵动岛"
+          :model-value="settings.prefs.hotkeys.toggle"
+          @update="value => settings.set('hotkeys', { ...settings.prefs.hotkeys, toggle: value })"
+        />
+        <HotkeyField
+          label="打开设置窗口"
+          :model-value="settings.prefs.hotkeys.settings"
+          @update="value => settings.set('hotkeys', { ...settings.prefs.hotkeys, settings: value })"
+        />
+        <p class="text-xs text-muted-foreground">
+          {{ hotkeyStatus === null
+            ? '正在读取快捷键状态…'
+            : hotkeyStatus.toggle === false
+              ? '「显示 / 隐藏」注册失败，快捷键可能被其他程序占用，可换一个组合键。'
+              : '组合键需包含 Ctrl / Alt / Win；立即生效，也可从系统托盘操作。' }}
+        </p>
+      </div>
     </section>
     <section class="flex flex-col gap-3">
       <h3 class="text-sm font-semibold">灵动岛显示位置</h3>
@@ -223,6 +271,12 @@ async function setAutoStart(enabled: boolean) {
         </Select>
       </div>
       <p v-if="monitorError" class="text-xs text-destructive">{{ monitorError }}</p>
+
+      <div class="flex items-center justify-between gap-3">
+        <span class="text-sm text-muted-foreground">位置异常时</span>
+        <Button variant="outline" size="sm" class="shrink-0" :disabled="resettingPosition" aria-label="重置灵动岛位置到主显示器顶部居中" @click="resetPosition">{{ resettingPosition ? '重置中…' : '重置位置' }}</Button>
+      </div>
+      <p class="text-xs text-muted-foreground">找不到灵动岛或换屏后位置异常时，可重置到主显示器顶部居中；显示器断连或唤醒后位置异常会自动回退主屏。</p>
 
       <!-- 停靠边 -->
       <div class="flex items-center gap-4">

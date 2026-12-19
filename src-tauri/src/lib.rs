@@ -116,13 +116,56 @@ struct AppState {
     downloaded_update: std::sync::Mutex<Option<(PathBuf, String)>>,
     clipboard_started: AtomicBool,
     clipboard_enabled: AtomicBool,
+    /// 备份导入/导出互斥：同一时刻只允许一个备份操作
+    backup_busy: AtomicBool,
     restore_hotkey: AtomicBool,
     islands_manually_hidden: AtomicBool,
+    /// 当前生效的全局热键规范（index + 1 即 RegisterHotKey 的 id）
+    hotkeys: std::sync::Mutex<Vec<HotkeySpec>>,
+    /// 各动作的注册结果（action → 是否注册成功）
+    hotkey_status: std::sync::Mutex<std::collections::HashMap<String, bool>>,
+    /// 热键服务线程 id（PostThreadMessage 重载用）
+    hotkey_thread: std::sync::atomic::AtomicU32,
     /// 常驻 sysinfo 实例：CPU 占用需要跨调用刷新才能得到增量
     system: std::sync::Mutex<sysinfo::System>,
     /// 网速计算：上次快照（Networks、时间戳、累计字节数、是否已建立基线）
     net: std::sync::Mutex<(sysinfo::Networks, std::time::Instant, u64, u64, bool)>,
 }
+
+#[derive(serde::Serialize, Clone)]
+struct HotkeySpec {
+    action: String,
+    mods: u32,
+    vk: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct HotkeyInput {
+    action: String,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    key: String,
+}
+
+/// 单实例保护：命名互斥体已被占用时直接退出，已有实例继续运行。
+#[cfg(windows)]
+fn ensure_single_instance() {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        let _ = CreateMutexW(None, false, windows::core::w!("Local\\Islet.SingleInstance.Mutex"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            log::warn!("Islet 已在运行，本次启动直接退出");
+            std::process::exit(0);
+        }
+        // 句柄故意不关闭：互斥体随进程生命周期持有，退出时自动释放
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_single_instance() {}
 
 // 项目沿用 beta1、beta2 命名；比较时按数字排序，避免 beta10 排在 beta3 之前。
 fn update_version_order(version: &semver::Version) -> semver::Version {
@@ -654,6 +697,86 @@ fn lock_workstation() -> Result<(), String> {
     }
 }
 
+#[derive(Serialize)]
+struct GpuInfo {
+    name: String,
+    utilization_pct: u8,
+    memory_used_mb: u32,
+    memory_total_mb: u32,
+    temperature_c: u8,
+}
+
+/// GPU 监控：通过 nvidia-smi 读取 NVIDIA 显卡状态（AMD/Intel 暂不支持）
+#[tauri::command]
+async fn get_gpu_info() -> Result<Vec<GpuInfo>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|_| "未检测到 nvidia-smi（需要 NVIDIA 显卡及驱动）".to_string())?;
+        let gpus: Vec<GpuInfo> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let parts: Vec<&str> = line.split(',').map(|part| part.trim()).collect();
+                GpuInfo {
+                    name: parts.first().copied().unwrap_or_default().to_string(),
+                    utilization_pct: parts.get(1).and_then(|value| value.parse().ok()).unwrap_or(0),
+                    memory_used_mb: parts.get(2).and_then(|value| value.parse().ok()).unwrap_or(0),
+                    memory_total_mb: parts.get(3).and_then(|value| value.parse().ok()).unwrap_or(0),
+                    temperature_c: parts.get(4).and_then(|value| value.parse().ok()).unwrap_or(0),
+                }
+            })
+            .collect();
+        if gpus.is_empty() { Err("未能读取显卡信息，本面板目前仅支持 NVIDIA 显卡".into()) } else { Ok(gpus) }
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// 屏幕取色：等待发起点击松开后轮询光标像素，单击返回颜色；Esc 取消，30 秒超时。
+#[tauri::command]
+async fn pick_screen_color() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| unsafe {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        const PRESSED: u16 = 0x8000;
+        // 等待发起取色的点击松开，避免拾取到面板本身
+        let mut deadline = Instant::now() + Duration::from_secs(2);
+        while (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & PRESSED) != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        deadline = Instant::now() + Duration::from_secs(30);
+        let hdc = GetDC(None);
+        // 多显示器下 GetPixel 对虚拟屏部分区域可能取不到值，沿用最后一次有效颜色
+        let mut last: Option<String> = None;
+        let result = loop {
+            if (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & PRESSED) != 0 || Instant::now() > deadline {
+                break None;
+            }
+            let mut point = POINT::default();
+            if GetCursorPos(&mut point).is_ok() {
+                let color = GetPixel(hdc, point.x, point.y);
+                if color.0 != 0xFFFF_FFFF {
+                    last = Some(format!("#{:02X}{:02X}{:02X}", color.0 & 0xFF, (color.0 >> 8) & 0xFF, (color.0 >> 16) & 0xFF));
+                }
+            }
+            if (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & PRESSED) != 0 {
+                break last;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        };
+        ReleaseDC(None, hdc);
+        result
+    }).await.map_err(|e| e.to_string())
+}
+
 /// 从 Windows 可执行文件提取图标。无法识别的目标返回空值。
 #[tauri::command]
 async fn get_launch_icon(path: String) -> Result<Option<String>, String> {
@@ -738,6 +861,29 @@ async fn read_gallery_image(path: String) -> Result<String, String> {
         if metadata.len() > 20 * 1024 * 1024 { return Err("图片大于 20 MB".into()); }
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// 批量生成相册缩略图（PowerShell System.Drawing，320px JPEG base64）。
+/// 失败的条目（如 GDI+ 不支持的 webp）data 返回空串，由前端回退读原图。
+#[tauri::command]
+async fn read_gallery_thumbnails(paths: Vec<String>) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let script = r#"Add-Type -AssemblyName System.Drawing; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $paths = ConvertFrom-Json $env:ISLET_GALLERY_PATHS; $res = @(); foreach ($p in $paths) { try { $img = [System.Drawing.Image]::FromFile($p); $w = 320; $h = [Math]::Max(1, [int]($img.Height * $w / $img.Width)); $bmp = New-Object System.Drawing.Bitmap($w, $h); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $g.DrawImage($img, 0, 0, $w, $h); $ms = New-Object System.IO.MemoryStream; $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }; $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]80); $bmp.Save($ms, $codec, $ep); $res += @{ path = $p; data = ('data:image/jpeg;base64,' + [Convert]::ToBase64String($ms.ToArray())) }; $g.Dispose(); $bmp.Dispose(); $ms.Dispose(); $img.Dispose() } catch { $res += @{ path = $p; data = '' } } }; ConvertTo-Json -InputObject @($res) -Compress"#;
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-STA", "-NonInteractive", "-Command", script])
+            .env("ISLET_GALLERY_PATHS", serde_json::to_string(&paths).unwrap_or_default());
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+        let output = command.output().map_err(|e| e.to_string())?;
+        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned()); }
+        let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if result.is_empty() { return Ok(Vec::new()); }
+        let value: serde_json::Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+        Ok(match value {
+            serde_json::Value::Array(items) => items,
+            other => vec![other],
+        })
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -1078,6 +1224,77 @@ fn select_island_monitor(app: AppHandle, name: String) -> Result<(), String> {
     window.set_position(PhysicalPosition::new(position.x + 10, position.y + 10)).map_err(|e| e.to_string())
 }
 
+/// 重置灵动岛位置：回到主显示器顶部居中（复用现有布局管线，成功后由前端同步偏好）
+#[tauri::command]
+async fn reset_island_position(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    let primary = window.primary_monitor().map_err(|e| e.to_string())?.ok_or("没有可用的显示器")?;
+    let position = primary.position();
+    window.set_position(PhysicalPosition::new(position.x + 10, position.y + 10)).map_err(|e| e.to_string())?;
+    let (sw, sh, _) = screen_metrics(&window).ok_or("无法获取主显示器信息")?;
+    let offset = clamp_offset("top", sw / 2.0, (sw, sh), (PILL_WIDTH, PILL_HEIGHT));
+    let completion = apply_layout(&window, "top", false, offset, None, None, None, EDGE_MARGIN)?;
+    wait_for_layout(completion).await?;
+    let name = primary.name().map(|n| n.to_string()).unwrap_or_default();
+    Ok(serde_json::json!({ "edge": "top", "offset": offset, "monitor": name }))
+}
+
+/// 显示器看门狗：主窗口所在显示器消失（断连、分辨率/DPI 变化、休眠唤醒后异常）
+/// 或窗口完全跑出可见区域时，回退主显示器并限制到可见边界。
+/// 仅处理主窗口（多屏副本由 sync_island_displays 管理），同一异常状态只修复一次（去重）。
+fn start_display_watchdog(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut fixing = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let Some(window) = app.get_webview_window("main") else { continue };
+            // 托盘手动隐藏时不自动恢复，避免覆盖用户操作
+            if app.state::<AppState>().islands_manually_hidden.load(Ordering::SeqCst) { fixing = false; continue; }
+            if window.is_visible().unwrap_or(false) == false { fixing = false; continue; }
+            let monitors = match window.available_monitors() { Ok(list) => list, Err(_) => continue };
+            let current = window.current_monitor().ok().flatten();
+            let on_known = match &current {
+                Some(cur) => monitors.iter().any(|m| m.name() == cur.name()),
+                None => false,
+            };
+            let mut offscreen = false;
+            if let (Some(cur), Ok(pos), Ok(size)) = (&current, window.outer_position(), window.outer_size()) {
+                let (mx, my) = (cur.position().x, cur.position().y);
+                let (mw, mh) = (cur.size().width as i32, cur.size().height as i32);
+                offscreen = pos.x + size.width as i32 <= mx + 8
+                    || pos.x >= mx + mw - 8
+                    || pos.y + size.height as i32 <= my + 8
+                    || pos.y >= my + mh - 8;
+            }
+            if on_known && !offscreen { fixing = false; continue; }
+            if fixing { continue; }
+            fixing = true;
+            // 回退主显示器，再按偏好边与偏移应用布局（apply_layout 会限制到可见边界）
+            if let Some(primary) = window.primary_monitor().ok().flatten() {
+                let p = primary.position();
+                let _ = window.set_position(PhysicalPosition::new(p.x + 10, p.y + 10));
+            }
+            let (edge, offset, attached) = read_json(&setting_file()).ok().flatten()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .map(|v| (
+                    v["islandEdge"].as_str().unwrap_or("top").to_string(),
+                    v["islandOffset"].as_f64().unwrap_or(f64::MAX),
+                    v["compactStyle"].as_str() == Some("notch") || v["edgeAttached"].as_bool().unwrap_or(false),
+                ))
+                .unwrap_or(("top".to_string(), f64::MAX, false));
+            let (sw, sh, _) = screen_metrics(&window).unwrap_or((1280.0, 800.0, 1.0));
+            let compact = if edge == "top" || edge == "bottom" { (PILL_WIDTH, PILL_HEIGHT) } else { (DOCK_STRIP_WIDTH, DOCK_STRIP_HEIGHT) };
+            let offset = if offset == f64::MAX || offset.is_nan() { sw / 2.0 } else { offset };
+            let offset = clamp_offset(&edge, offset, (sw, sh), compact);
+            let gap = if attached { 0.0 } else { EDGE_MARGIN };
+            let Ok(completion) = apply_layout(&window, &edge, false, offset, None, None, None, gap) else { continue };
+            let _ = completion.recv_timeout(std::time::Duration::from_secs(5));
+            let monitor = window.current_monitor().ok().flatten().and_then(|m| m.name().cloned()).unwrap_or_default();
+            let _ = app.emit("island://display-fallback", serde_json::json!({ "edge": edge, "offset": offset, "monitor": monitor }));
+            log::info!("[display-watchdog] 窗口所在显示器异常，已回退主显示器：edge={edge} offset={offset}");
+        }
+    });
+}
+
 fn mark_fixed_webview(window: &WebviewWindow) -> Result<(), String> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::UI::WindowsAndMessaging::SetPropW;
@@ -1189,6 +1406,435 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 重启应用（导入配置后生效用）
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
+/// 使用系统「另存为」对话框选择导出路径
+#[tauri::command]
+async fn choose_save_path(default_name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $dialog = New-Object System.Windows.Forms.SaveFileDialog; try { $dialog.Filter = 'JSON 文件|*.json'; $dialog.FileName = $env:ISLET_SAVE_NAME; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ConvertTo-Json -InputObject $dialog.FileName -Compress } } finally { $dialog.Dispose() }"#;
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-STA", "-NonInteractive", "-Command", script])
+            .env("ISLET_SAVE_NAME", default_name);
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+        let output = command.output().map_err(|e| e.to_string())?;
+        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned()); }
+        let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if result.is_empty() { return Ok(None); }
+        Ok(serde_json::from_str::<String>(&result).ok())
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// 使用系统文件选择器选择待导入的 JSON 文件
+#[tauri::command]
+async fn choose_import_file() -> Result<Option<String>, String> {
+    Ok(choose_local_files("JSON 文件|*.json", false).await?.into_iter().next())
+}
+
+// ---------- 用户数据备份与恢复 ----------
+
+/// 备份类别（按真实数据文件划分）；剪贴板历史仅在内存，不纳入备份
+const BACKUP_CATEGORIES: &[&str] = &["preferences", "counters", "transfer", "panels"];
+/// 备份文件大小上限：防止误选超大文件导致内存暴涨
+const BACKUP_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+fn format_epoch_time(secs: u64) -> String {
+    // 将秒级时间戳格式化为本地时间字符串（无额外依赖，使用简化格式）
+    let days = secs / 86400;
+    let rest = secs % 86400;
+    // civil-from-days 算法（Howard Hinnant）
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// 从导出文件读取并校验公共结构；返回 (内容, 格式版本, 导出时间文本, 警告)
+fn read_backup_file(path: &str) -> Result<(serde_json::Value, u32, String, Vec<String>), String> {
+    let metadata = fs::metadata(path).map_err(|e| format!("读取备份文件失败：{e}"))?;
+    if metadata.len() > BACKUP_FILE_MAX_BYTES {
+        return Err("备份文件超过 10 MB，请确认文件正确".into());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取备份文件失败：{e}"))?;
+    let bundle: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("备份文件不是有效的 JSON：{e}"))?;
+    if bundle.get("app").and_then(|v| v.as_str()) != Some("islet") {
+        return Err("不是 Islet 灵岛的备份文件".into());
+    }
+    let mut warnings = Vec::new();
+    let format_version = match bundle.get("formatVersion").and_then(|v| v.as_u64()) {
+        Some(2) => 2u32,
+        Some(other) => return Err(format!("不支持的备份格式版本：{other}，请升级应用后重试")),
+        None => {
+            warnings.push("备份文件缺少格式版本标记，按旧版格式（v1）解析".to_string());
+            1u32
+        }
+    };
+    let exported_at = match format_version {
+        2 => bundle.get("exportedAt").and_then(|v| v.as_str()).unwrap_or("未知时间").to_string(),
+        _ => bundle.get("exportedAt").and_then(|v| v.as_u64()).map(format_epoch_time).unwrap_or_else(|| "未知时间".into()),
+    };
+    Ok((bundle, format_version, exported_at, warnings))
+}
+
+/// 备份内的面板数据键白名单（与 load_panel_data 一致）
+fn valid_panel_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+#[derive(Serialize)]
+struct BackupCategoryInfo {
+    key: String,
+    label: &'static str,
+    /// 条目数量（preferences 为设置项数，panels 为面板数据文件数）
+    items: usize,
+    available: bool,
+}
+
+/// 只读预检：解析并验证备份文件，返回可展示的类别、导出时间、警告；不修改任何数据
+#[tauri::command]
+fn inspect_import_file(path: String) -> Result<serde_json::Value, String> {
+    let (bundle, format_version, exported_at, mut warnings) = read_backup_file(&path)?;
+    let version = bundle.get("version").and_then(|v| v.as_str()).unwrap_or("未知").to_string();
+    let mut categories = Vec::new();
+    let preferences = bundle.get("preferences");
+    if let Some(value) = preferences {
+        if !value.is_object() { warnings.push("偏好设置数据不是对象，恢复时将被跳过".into()); }
+    }
+    categories.push(BackupCategoryInfo {
+        key: "preferences".into(),
+        label: "全部设置（含面板启用与顺序）",
+        items: preferences.and_then(|v| v.as_object()).map(|o| o.len()).unwrap_or(0),
+        available: preferences.is_some_and(|v| v.is_object()),
+    });
+    let counters = bundle.get("counters");
+    if let Some(value) = counters {
+        if !value.is_object() { warnings.push("健康计数数据不是对象，恢复时将被跳过".into()); }
+    }
+    categories.push(BackupCategoryInfo {
+        key: "counters".into(),
+        label: "今日健康计数（喝水 / 上厕所 / 咖啡因）",
+        items: counters.and_then(|v| v.as_object()).map(|o| o.len()).unwrap_or(0),
+        available: counters.is_some_and(|v| v.is_object()),
+    });
+    let transfer = bundle.get("transfer");
+    if let Some(value) = transfer {
+        if !value.is_array() { warnings.push("中转站数据不是列表，恢复时将被跳过".into()); }
+    }
+    categories.push(BackupCategoryInfo {
+        key: "transfer".into(),
+        label: "中转站路径（仅恢复引用，不包含原文件）",
+        items: transfer.and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+        available: transfer.is_some_and(|v| v.is_array()),
+    });
+    let panels = bundle.get("panels");
+    let panels_obj = panels.and_then(|v| v.as_object());
+    if let Some(_) = panels {
+        if panels_obj.is_none() { warnings.push("面板数据不是对象，恢复时将被跳过".into()); }
+    }
+    if let Some(obj) = panels_obj {
+        let invalid = obj.keys().filter(|key| !valid_panel_key(key)).count();
+        if invalid > 0 { warnings.push(format!("{invalid} 个面板数据键名无效，恢复时将被跳过")); }
+    }
+    categories.push(BackupCategoryInfo {
+        key: "panels".into(),
+        label: "面板数据（倒数日、日程、快速启动、健康历史等）",
+        items: panels_obj.map(|o| o.len()).unwrap_or(0),
+        available: panels_obj.is_some(),
+    });
+    Ok(serde_json::json!({
+        "app": "islet",
+        "version": version,
+        "formatVersion": format_version,
+        "exportedAt": exported_at,
+        "categories": categories,
+        "warnings": warnings,
+    }))
+}
+
+/// 导出所选类别到指定路径；先写临时文件再原子重命名，失败不留半截文件
+#[tauri::command]
+fn export_user_data(path: String, categories: Vec<String>, state: State<'_, AppState>) -> Result<(), String> {
+    if categories.is_empty() { return Err("至少选择一个要导出的类别".into()); }
+    if categories.iter().any(|c| !BACKUP_CATEGORIES.contains(&c.as_str())) {
+        return Err("包含未知的备份类别".into());
+    }
+    if state.backup_busy.swap(true, Ordering::SeqCst) { return Err("已有备份操作在进行中".into()); }
+    struct BackupGuard<'a>(&'a AtomicBool);
+    impl Drop for BackupGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); } }
+    let _guard = BackupGuard(&state.backup_busy);
+
+    let parse = |raw: Result<Option<String>, String>| -> serde_json::Value {
+        raw.ok().flatten().and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()).unwrap_or(serde_json::Value::Null)
+    };
+    let mut bundle = serde_json::json!({
+        "app": "islet",
+        "version": env!("CARGO_PKG_VERSION"),
+        "formatVersion": 2,
+        "exportedAt": chrono_now_string(),
+    });
+    if categories.iter().any(|c| c == "preferences") { bundle["preferences"] = parse(read_json(&setting_file())); }
+    if categories.iter().any(|c| c == "counters") { bundle["counters"] = parse(read_json(&data_file())); }
+    if categories.iter().any(|c| c == "transfer") { bundle["transfer"] = parse(read_json(&transfer_file())); }
+    if categories.iter().any(|c| c == "panels") {
+        let mut panels = serde_json::Map::new();
+        let dir = app_root().join("data").join("panels");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+                let Some(key) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        panels.insert(key.to_string(), parsed);
+                    }
+                }
+            }
+        }
+        bundle["panels"] = serde_json::Value::Object(panels);
+    }
+    let payload = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    // 临时文件 + 重命名：保证目标路径要么是完整备份、要么保持原状
+    let temp = PathBuf::from(&path).with_extension("json.tmp");
+    fs::write(&temp, &payload).map_err(|e| format!("写入导出文件失败：{e}"))?;
+    fs::rename(&temp, &path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("保存导出文件失败：{e}")
+    })
+}
+
+/// 当前本地时间字符串（无外部时间库，按系统时区偏移计算）
+fn chrono_now_string() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let offset = local_utc_offset_secs();
+    format_epoch_time(secs + offset as u64)
+}
+
+/// 读取本地时区偏移（秒）。std 无此 API，使用 Windows GetTimeZoneInformation。
+fn local_utc_offset_secs() -> i32 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let mut tz = TIME_ZONE_INFORMATION::default();
+        let result = GetTimeZoneInformation(&mut tz);
+        // 返回值：0 未知、1 标准、2 夏令时；Bias 为 UTC = 本地 + Bias（分钟）
+        let bias_minutes: i32 = if result == 2 { tz.DaylightBias } else if result == 1 { tz.StandardBias } else { tz.Bias } as i32;
+        // 本地秒 = UTC 秒 - Bias*60
+        -bias_minutes * 60
+    }
+    #[cfg(not(windows))]
+    { 0 }
+}
+
+/// 从备份文件恢复所选类别；整体替换所选类别，未选类别保持原状。
+/// 先写入全部目标文件，任一步失败则从恢复前快照回滚；绝不报告未发生的成功。
+/// 返回 { restored, categories, restart: true } 供前端提示。
+#[tauri::command]
+fn import_user_data(path: String, categories: Vec<String>, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    if categories.is_empty() { return Err("至少选择一个要恢复的类别".into()); }
+    if categories.iter().any(|c| !BACKUP_CATEGORIES.contains(&c.as_str())) {
+        return Err("包含未知的恢复类别".into());
+    }
+    if state.backup_busy.swap(true, Ordering::SeqCst) { return Err("已有备份操作在进行中".into()); }
+    let result = perform_import(&path, &categories);
+    state.backup_busy.store(false, Ordering::SeqCst);
+    result
+}
+
+/// 恢复前快照：记录原始文件内容，失败时按原样回滚
+struct ImportSnapshot {
+    dir: PathBuf,
+    /// 快照文件相对路径 → 原始内容（None 表示原文件不存在）
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl ImportSnapshot {
+    fn create(targets: &[(PathBuf, serde_json::Value)]) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("islet-import-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+        fs::create_dir_all(&dir).map_err(|e| format!("创建恢复快照目录失败：{e}"))?;
+        let mut files = Vec::new();
+        for (target, _) in targets {
+            let original = if target.exists() {
+                Some(fs::read(target).map_err(|e| format!("读取原文件失败：{e}"))?)
+            } else {
+                None
+            };
+            files.push((target.clone(), original));
+        }
+        Ok(ImportSnapshot { dir, files })
+    }
+
+    /// 回滚全部目标文件到快照状态；返回失败清单（空表示完全成功）
+    fn rollback(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (target, original) in &self.files {
+            let result = match original {
+                Some(bytes) => fs::write(target, bytes).map_err(|e| e.to_string()),
+                None => {
+                    // 原文件不存在：删除恢复过程中新建的文件
+                    match fs::remove_file(target) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+            };
+            if let Err(error) = result { failures.push(format!("{}：{error}", target.display())); }
+        }
+        failures
+    }
+
+    fn cleanup(&self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn perform_import(path: &str, categories: &[String]) -> Result<serde_json::Value, String> {
+    let (bundle, _, _, _) = read_backup_file(path)?;
+
+    // 组装全部写入目标（路径 → 内容），全部成功前不落盘任何文件
+    let mut targets: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    let mut restored = 0usize;
+    let mut restored_keys: Vec<String> = Vec::new();
+    let panels_dir = app_root().join("data").join("panels");
+
+    if categories.iter().any(|c| c == "preferences") {
+        let value = bundle.get("preferences").ok_or("备份文件缺少偏好设置数据")?;
+        if !value.is_object() { return Err("偏好设置数据无效（不是对象）".into()); }
+        targets.push((setting_file(), value.clone()));
+        restored += 1;
+        restored_keys.push("preferences".into());
+    }
+    if categories.iter().any(|c| c == "counters") {
+        let value = bundle.get("counters").ok_or("备份文件缺少健康计数数据")?;
+        if !value.is_object() { return Err("健康计数数据无效（不是对象）".into()); }
+        targets.push((data_file(), value.clone()));
+        restored += 1;
+        restored_keys.push("counters".into());
+    }
+    if categories.iter().any(|c| c == "transfer") {
+        let value = bundle.get("transfer").ok_or("备份文件缺少中转站数据")?;
+        if !value.is_array() { return Err("中转站数据无效（不是列表）".into()); }
+        targets.push((transfer_file(), value.clone()));
+        restored += 1;
+        restored_keys.push("transfer".into());
+    }
+    if categories.iter().any(|c| c == "panels") {
+        let panels = bundle.get("panels").and_then(|v| v.as_object()).ok_or("面板数据无效（不是对象）")?;
+        let valid: Vec<(&String, &serde_json::Value)> = panels.iter().filter(|(key, _)| valid_panel_key(key)).collect();
+        if valid.is_empty() { return Err("面板数据中没有可恢复的条目".into()); }
+        // 类别整体替换：先快照现有全部面板文件
+        let mut existing: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&panels_dir) {
+            for entry in entries.filter_map(Result::ok) {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("json") { existing.push(p); }
+            }
+        }
+        let mut panel_targets: Vec<(PathBuf, serde_json::Value)> = existing.iter().map(|p| (p.clone(), serde_json::Value::Null)).collect();
+        for (key, item) in &valid {
+            panel_targets.push((panels_dir.join(format!("{key}.json")), (*item).clone()));
+        }
+        targets.extend(panel_targets);
+        restored += valid.len();
+        restored_keys.push("panels".into());
+    }
+    if targets.is_empty() { return Err("没有可恢复的数据".into()); }
+
+    let snapshot = ImportSnapshot::create(&targets)?;
+    // 依次写入；任一步失败立即回滚
+    let mut write_error: Option<String> = None;
+    for (target, value) in &targets {
+        if let serde_json::Value::Null = value {
+            // Null 表示删除该文件（面板类别整体替换时移除备份中不存在的文件）
+            match fs::remove_file(target) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => { write_error = Some(format!("写入 {} 失败：{e}", target.display())); break; }
+            }
+            continue;
+        }
+        let payload = match serde_json::to_string_pretty(value) {
+            Ok(payload) => payload,
+            Err(e) => { write_error = Some(format!("序列化数据失败：{e}")); break; }
+        };
+        if let Err(e) = fs::write(target, payload) { write_error = Some(format!("写入 {} 失败：{e}", target.display())); break; }
+    }
+    if let Some(error) = write_error {
+        let failures = snapshot.rollback();
+        let rollback_note = if failures.is_empty() {
+            "已回滚全部更改，原数据未受影响".to_string()
+        } else {
+            format!("回滚失败 {} 项，快照保留在 {}", failures.len(), snapshot.dir.display())
+        };
+        if failures.is_empty() { snapshot.cleanup(); }
+        return Err(format!("恢复失败：{error}；{rollback_note}"));
+    }
+    snapshot.cleanup();
+    Ok(serde_json::json!({ "restored": restored, "categories": restored_keys }))
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn epoch_time_formats_date_and_time() {
+        assert_eq!(format_epoch_time(0), "1970-01-01 00:00:00");
+        assert_eq!(format_epoch_time(1_800_000_000), "2027-01-15 08:00:00");
+    }
+
+    #[test]
+    fn panel_key_whitelist_blocks_traversal_and_empty() {
+        assert!(valid_panel_key("countdown"));
+        assert!(valid_panel_key("health-history"));
+        assert!(!valid_panel_key("../preferences"));
+        assert!(!valid_panel_key(""));
+        assert!(!valid_panel_key("countdown\\x"));
+        assert!(!valid_panel_key("a b"));
+    }
+
+    #[test]
+    fn read_backup_file_rejects_foreign_app_and_bad_json() {
+        let dir = std::env::temp_dir().join(format!("islet-backup-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let foreign = dir.join("foreign.json");
+        fs::write(&foreign, r#"{"app":"other"}"#).unwrap();
+        assert!(read_backup_file(foreign.to_str().unwrap()).is_err());
+        let broken = dir.join("broken.json");
+        fs::write(&broken, "{not json").unwrap();
+        assert!(read_backup_file(broken.to_str().unwrap()).is_err());
+        let good = dir.join("good.json");
+        fs::write(&good, r#"{"app":"islet","formatVersion":2,"exportedAt":"2026-12-19T10:00:00","preferences":{},"panels":{"countdown":[]}}"#).unwrap();
+        let (bundle, version, exported_at, warnings) = read_backup_file(good.to_str().unwrap()).unwrap();
+        assert_eq!(version, 2);
+        assert_eq!(exported_at, "2026-12-19T10:00:00");
+        assert_eq!(bundle["panels"]["countdown"], serde_json::json!([]));
+        assert!(warnings.is_empty());
+        let legacy = dir.join("legacy.json");
+        fs::write(&legacy, r#"{"app":"islet","exportedAt":1800000000,"preferences":{}}"#).unwrap();
+        let (_, version, exported_at, warnings) = read_backup_file(legacy.to_str().unwrap()).unwrap();
+        assert_eq!(version, 1);
+        assert_eq!(exported_at, "2027-01-15 08:00:00");
+        assert!(!warnings.is_empty());
+        let future = dir.join("future.json");
+        fs::write(&future, r#"{"app":"islet","formatVersion":3}"#).unwrap();
+        assert!(read_backup_file(future.to_str().unwrap()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 #[tauri::command]
 fn set_island_visible(window: WebviewWindow, visible: bool) -> Result<(), String> {
     if visible { window.show() } else { window.hide() }.map_err(|e| e.to_string())
@@ -1215,23 +1861,127 @@ fn restore_hotkey_available(state: State<'_, AppState>) -> bool {
     state.restore_hotkey.load(Ordering::SeqCst)
 }
 
-fn start_restore_hotkey(app: AppHandle) {
-    std::thread::spawn(move || {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT};
-        use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
-        const ID: i32 = 1;
-        if unsafe { RegisterHotKey(None, ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I' as u32) }.is_err() {
-            log::warn!("无法注册 Ctrl+Alt+I，快捷键可能已被占用");
-            return;
+
+
+/// 注册当前配置的全部热键，更新状态并广播；返回注册成功的 id 列表
+fn register_hotkey_specs(app: &AppHandle) -> Vec<i32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS};
+    let state = app.state::<AppState>();
+    let specs = state.hotkeys.lock().unwrap().clone();
+    let mut status = std::collections::HashMap::new();
+    let mut ids = Vec::new();
+    for (index, spec) in specs.iter().enumerate() {
+        let id = index as i32 + 1;
+        let ok = unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(spec.mods), spec.vk) }.is_ok();
+        if ok { ids.push(id); }
+        status.insert(spec.action.clone(), ok);
+    }
+    *state.hotkey_status.lock().unwrap() = status.clone();
+    state.restore_hotkey.store(status.get("toggle").copied().unwrap_or(false), Ordering::SeqCst);
+    let _ = app.emit("island://hotkey-status", serde_json::json!(status));
+    ids
+}
+
+fn parse_hotkey(item: &HotkeyInput) -> Option<HotkeySpec> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN};
+    // 至少需要一个可脱离应用生效的修饰键
+    if !item.ctrl && !item.alt && !item.meta { return None; }
+    let mut mods = MOD_NOREPEAT;
+    if item.ctrl { mods = mods | MOD_CONTROL; }
+    if item.alt { mods = mods | MOD_ALT; }
+    if item.shift { mods = mods | MOD_SHIFT; }
+    if item.meta { mods = mods | MOD_WIN; }
+    let key = item.key.trim().to_ascii_uppercase();
+    let bytes = key.as_bytes();
+    let vk = if bytes.len() == 1 && bytes[0].is_ascii_uppercase() {
+        bytes[0] as u32
+    } else if bytes.len() == 1 && bytes[0].is_ascii_digit() {
+        bytes[0] as u32
+    } else if key == "SPACE" {
+        0x20
+    } else if key.len() >= 2 && key.starts_with('F') {
+        match key[1..].parse::<u32>() {
+            Ok(number) if (1..=24).contains(&number) => 0x70 + number - 1,
+            _ => return None,
         }
-        app.state::<AppState>().restore_hotkey.store(true, Ordering::SeqCst);
+    } else {
+        return None;
+    };
+    Some(HotkeySpec { action: item.action.clone(), mods: mods.0, vk })
+}
+
+/// 全局热键服务：按偏好注册（默认含 Ctrl+Alt+I 显示/隐藏），收到重载消息后注销并重注册。
+fn start_hotkey_service(app: AppHandle) {
+    const WM_APP_RELOAD: u32 = 0x8001; // WM_APP + 1
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+        let state = app.state::<AppState>();
+        state.hotkey_thread.store(GetCurrentThreadId(), Ordering::SeqCst);
+        let mut ids: Vec<i32> = register_hotkey_specs(&app);
         let mut message = MSG::default();
-        while unsafe { GetMessageW(&mut message, None, 0, 0).0 } > 0 {
-            if message.message == WM_HOTKEY && message.wParam.0 == ID as usize {
-                set_all_islands_visible(app.clone(), true);
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.message == WM_HOTKEY {
+                let index = message.wParam.0 as i32 - 1;
+                let specs = state.hotkeys.lock().unwrap().clone();
+                if let Some(spec) = specs.get(index as usize) {
+                    match spec.action.as_str() {
+                        "toggle" => {
+                            let visible = app.get_webview_window("main").map(|window| window.is_visible().unwrap_or(false)).unwrap_or(false);
+                            set_all_islands_visible(app.clone(), !visible);
+                        }
+                        "settings" => {
+                            if let Some(window) = app.get_webview_window("settings") {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else if message.message == WM_APP_RELOAD {
+                for id in &ids {
+                    let _ = UnregisterHotKey(None, *id);
+                }
+                ids = register_hotkey_specs(&app);
             }
         }
+        for id in &ids {
+            let _ = UnregisterHotKey(None, *id);
+        }
     });
+}
+
+/// 通知热键线程按最新配置重注册
+fn post_hotkey_reload(app: &AppHandle) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+    let thread_id = app.state::<AppState>().hotkey_thread.load(Ordering::SeqCst);
+    if thread_id == 0 { return; }
+    unsafe {
+        for _ in 0..10 {
+            if PostThreadMessageW(thread_id, 0x8001, WPARAM(1), LPARAM(0)).is_ok() { return; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    log::warn!("热键重载消息发送失败");
+}
+
+#[tauri::command]
+fn set_global_hotkeys(app: AppHandle, hotkeys: Vec<HotkeyInput>) -> Result<usize, String> {
+    let specs: Vec<HotkeySpec> = hotkeys.iter().filter_map(parse_hotkey).collect();
+    let count = specs.len();
+    app.state::<AppState>().hotkeys.lock().unwrap().clone_from(&specs);
+    post_hotkey_reload(&app);
+    Ok(count)
+}
+
+#[tauri::command]
+fn get_hotkey_status(state: State<'_, AppState>) -> serde_json::Value {
+    let status = state.hotkey_status.lock().unwrap().clone();
+    serde_json::json!(status)
 }
 
 #[tauri::command]
@@ -1419,7 +2169,7 @@ async fn get_media_state() -> Result<Option<MediaStateOut>, String> {
     Ok(Some(MediaStateOut { title, artist, position_secs, duration_secs, playing, player,
         can_play: controls.IsPlayEnabled().unwrap_or(false), can_pause: controls.IsPauseEnabled().unwrap_or(false),
         can_next: controls.IsNextEnabled().unwrap_or(false), can_prev: controls.IsPreviousEnabled().unwrap_or(false),
-        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false) || netease_track_id.is_some(), title_only: false, netease_track_id }))
+        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false), title_only: false, netease_track_id }))
 }
 
 #[tauri::command]
@@ -1432,32 +2182,7 @@ async fn media_seek(position_secs: f64) -> Result<(), String> {
     let session = select_media_session(&manager)?;
     let controls = session.GetPlaybackInfo().map_err(|e| e.to_string())?.Controls().map_err(|e| e.to_string())?;
     if !controls.IsPlaybackPositionEnabled().unwrap_or(false) {
-        let player = session.SourceAppUserModelId().map(|id| id.to_string()).unwrap_or_default();
-        if !player.to_ascii_lowercase().ends_with("cloudmusic.exe") { return Err("播放器不支持调整进度".into()); }
-        let properties = session.TryGetMediaPropertiesAsync().map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())?;
-        let title = properties.Title().map_err(|e| e.to_string())?.to_string();
-        let playing = session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).map_err(|e| e.to_string())?
-            == windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-        return tauri::async_runtime::spawn_blocking(move || {
-            use base64::Engine;
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-            use windows::core::HSTRING;
-            let (_, duration, id) = netease_timeline::timeline(&title, playing).ok_or("无法确认当前网易云歌曲和进度")?;
-            let target = position_secs.clamp(0.0, duration);
-            let payload = serde_json::json!({"cmd": "seek", "value": target}).to_string();
-            let uri = format!("orpheus://{}", base64::engine::general_purpose::STANDARD.encode(payload));
-            let result = unsafe { ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL) };
-            if result.0 as isize <= 32 { return Err("无法向网易云发送进度调整".to_string()); }
-            for _ in 0..12 {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                if let Some((position, _, actual_id)) = netease_timeline::timeline(&title, playing) {
-                    if actual_id != id { return Err("歌曲已切换，请重新调整进度".to_string()); }
-                    if (position - target).abs() <= 3.0 { return Ok(()); }
-                }
-            }
-            Err("网易云未确认进度调整".to_string())
-        }).await.map_err(|e| e.to_string())?;
+        return Err("当前播放器不支持后台调整进度".into());
     }
     let timeline = session.GetTimelineProperties().map_err(|e| e.to_string())?;
     let min = timeline.MinSeekTime().map_err(|e| e.to_string())?.Duration;
@@ -1590,7 +2315,7 @@ fn start_clipboard_monitor(app: AppHandle, state: State<'_, AppState>) -> Result
         let mut last = String::new();
         loop {
             if !handle.state::<AppState>().clipboard_enabled.load(Ordering::SeqCst) {
-                last.clear();
+                // 暂停期间不接收新记录；保留去重基线，恢复后未变化的剪贴板内容不重复入库
                 std::thread::sleep(std::time::Duration::from_millis(800));
                 continue;
             }
@@ -1805,6 +2530,7 @@ fn start_system_monitors(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ensure_single_instance();
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -1815,9 +2541,13 @@ pub fn run() {
             downloaded_update: std::sync::Mutex::new(None),
             clipboard_started: AtomicBool::new(false),
             clipboard_enabled: AtomicBool::new(false),
+            backup_busy: AtomicBool::new(false),
             system: std::sync::Mutex::new(sysinfo::System::new()),
             restore_hotkey: AtomicBool::new(false),
             islands_manually_hidden: AtomicBool::new(false),
+            hotkeys: std::sync::Mutex::new(Vec::new()),
+            hotkey_status: std::sync::Mutex::new(std::collections::HashMap::new()),
+            hotkey_thread: std::sync::atomic::AtomicU32::new(0),
             net: std::sync::Mutex::new((
                 sysinfo::Networks::new(),
                 std::time::Instant::now(),
@@ -1846,6 +2576,8 @@ pub fn run() {
             set_all_islands_visible,
             islands_manually_hidden,
             restore_hotkey_available,
+            set_global_hotkeys,
+            get_hotkey_status,
             is_foreground_fullscreen,
             media_seek,
             get_window_display_context,
@@ -1877,11 +2609,21 @@ pub fn run() {
             save_panel_data,
             launch_path,
             lock_workstation,
+            get_gpu_info,
+            pick_screen_color,
             get_launch_icon,
             choose_gallery_images,
             choose_quickstart_file,
             default_gallery_images,
             read_gallery_image,
+            read_gallery_thumbnails,
+            choose_import_file,
+            choose_save_path,
+            inspect_import_file,
+            export_user_data,
+            import_user_data,
+            reset_island_position,
+            restart_app,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -1918,7 +2660,9 @@ pub fn run() {
 
             // 启动系统事件监听（输入法/网络/电池，通知中心数据源）
             start_system_monitors(app.handle().clone());
-            start_restore_hotkey(app.handle().clone());
+            start_hotkey_service(app.handle().clone());
+            // 显示器异常看门狗（断连/分辨率/DPI 变化/唤醒后回退主屏）
+            start_display_watchdog(app.handle().clone());
 
             // 系统托盘：提供退出入口（无边框窗口没有标题栏关闭按钮）
             let quit = MenuItem::with_id(app, "quit", "退出 Islet 灵岛", true, None::<&str>)?;

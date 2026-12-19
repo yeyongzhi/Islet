@@ -159,4 +159,15 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* 全局兜底：系统开启「减少动态效果」时压缩所有动画与过渡（含灵动岛形变） */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }

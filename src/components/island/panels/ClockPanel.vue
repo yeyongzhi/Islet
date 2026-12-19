@@ -42,8 +42,11 @@ const dateParts = computed(() => {
   return { month: `${d.getFullYear()}年${d.getMonth() + 1}月`, day: String(d.getDate()).padStart(2, '0'), weekday: WEEKDAY_TEXT[d.getDay()] }
 })
 
+// 农历/节气只随日期变化：以日期字符串为依赖，避免每秒重复执行 lunar 计算
+const dayKey = computed(() => `${now.value.getFullYear()}-${now.value.getMonth()}-${now.value.getDate()}`)
 const lunarInfo = computed(() => {
-  const solar = Solar.fromDate(now.value)
+  const [year, month, day] = dayKey.value.split('-').map(Number)
+  const solar = Solar.fromYmd(year, month + 1, day)
   const lunar = solar.getLunar()
   const leap = lunar.getMonth() < 0 ? '闰' : ''
   const festivals = [...solar.getFestivals(), ...lunar.getFestivals()]
@@ -51,7 +54,7 @@ const lunarInfo = computed(() => {
   const previous = lunar.getPrevJieQi(true)
   const next = lunar.getNextJieQi()
   const nextDate = next ? new Date(next.getSolar().getYear(), next.getSolar().getMonth() - 1, next.getSolar().getDay()) : null
-  const todayDate = new Date(now.value.getFullYear(), now.value.getMonth(), now.value.getDate())
+  const todayDate = new Date(year, month, day)
   return {
     date: `农历${leap}${lunar.getMonthInChinese()}月${lunar.getDayInChinese()}`,
     year: `${lunar.getYearInGanZhi()}年 · ${lunar.getYearShengXiao()}年`,

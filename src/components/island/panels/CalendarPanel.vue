@@ -56,6 +56,9 @@ const summary = computed(() => {
           <p class="text-xs text-muted-foreground tabular-nums">
             最高 {{ summary.high }}° / 最低 {{ summary.low }}°
           </p>
+          <p v-if="weather.data && weather.showingOldCity" class="text-xs text-muted-foreground" role="status">{{ weather.status === 'loading' ? `正在查询 ${weather.requestedCity}` : `${weather.requestedCity} 查询失败` }}</p>
+          <p v-else-if="weather.data && weather.status === 'error'" class="text-xs text-muted-foreground" role="status" :title="weather.errorMessage">更新失败 · 显示旧数据</p>
+          <p v-else-if="weather.data && weather.updatedAt" class="text-xs text-muted-foreground tabular-nums" :title="`更新时间：${new Date(weather.updatedAt).toLocaleString('zh-CN')}`">更新于 {{ new Date(weather.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</p>
           <p v-if="nextEvent" class="truncate text-xs text-primary" :title="nextEvent.title">日程：{{ nextEvent.title }}</p>
           <Badge v-if="summary.isMock" variant="secondary" class="w-fit">示例数据</Badge>
         </div>
@@ -106,6 +109,10 @@ const summary = computed(() => {
   min-height: 0;
   padding: 0;
   line-height: 1;
+}
+/* 节日和周末的文字颜色不能覆盖选中状态的前景色。 */
+.calendar-fit [data-slot="calendar-cell-trigger"][data-selected] span {
+  color: var(--primary-foreground);
 }
 .calendar-fit [data-slot="calendar-head-cell"] {
   height: 15px;

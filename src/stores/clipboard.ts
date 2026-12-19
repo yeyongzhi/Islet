@@ -39,9 +39,13 @@ export const useClipboardStore = defineStore('clipboard', () => {
 
   function prune() {
     const minutes = settings.prefs.clipboardRetentionMinutes
-    items.value = items.value.filter((i) => i.pinned || !minutes || Date.now() - i.addedAt < minutes * 60000)
-    const pinned = items.value.filter((i) => i.pinned)
-    const rest = items.value.filter((i) => !i.pinned).slice(0, Math.max(0, settings.prefs.clipboardLimit - pinned.length))
+    // 固定项不按时间过期，但历史上限对全部条目生效
+    items.value = items.value.filter((i) => !minutes || i.pinned || Date.now() - i.addedAt < minutes * 60000)
+    const pinned = items.value.filter((i) => i.pinned).slice(0, settings.prefs.clipboardLimit)
+    const pinnedIds = new Set(pinned.map((i) => i.id))
+    const rest = items.value
+      .filter((i) => !i.pinned && !pinnedIds.has(i.id))
+      .slice(0, Math.max(0, settings.prefs.clipboardLimit - pinned.length))
     items.value = [...pinned, ...rest]
   }
 

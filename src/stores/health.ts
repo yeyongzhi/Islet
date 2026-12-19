@@ -9,6 +9,7 @@ export interface Counters {
   water: number
   pee: number
   poo: number
+  coffee: number
 }
 
 function today(): string {
@@ -19,7 +20,12 @@ function today(): string {
 }
 
 function blank(): Counters {
-  return { date: today(), water: 0, pee: 0, poo: 0 }
+  return { date: today(), water: 0, pee: 0, poo: 0, coffee: 0 }
+}
+
+/** 兼容引入咖啡字段前的历史数据 */
+function normalizeCounters(counters: Counters): Counters {
+  return { ...counters, coffee: typeof counters.coffee === 'number' ? counters.coffee : 0 }
 }
 
 export const useHealthStore = defineStore('health', () => {
@@ -42,7 +48,9 @@ export const useHealthStore = defineStore('health', () => {
       const raw = await invoke<string | null>('load_panel_data', { key: 'health-history' })
       const parsed = raw ? JSON.parse(raw) : []
       if (!Array.isArray(parsed)) throw new Error('健康历史格式无效')
-      history.value = parsed.filter((item): item is Counters => !!item && typeof item.date === 'string' && ['water', 'pee', 'poo'].every((key) => typeof item[key] === 'number'))
+      history.value = parsed
+        .filter((item): item is Counters => !!item && typeof item.date === 'string' && ['water', 'pee', 'poo'].every((key) => typeof item[key] === 'number'))
+        .map(normalizeCounters)
       historyError.value = ''
       historyLoaded = true
     } catch { historyError.value = '健康历史读取失败，原数据已保留'; historyLoaded = false }
@@ -81,7 +89,7 @@ export const useHealthStore = defineStore('health', () => {
       if (raw) {
         const parsed = JSON.parse(raw) as Counters
         // 跨天自动清零
-        counters.value = parsed.date === today() ? parsed : blank()
+        counters.value = parsed.date === today() ? normalizeCounters(parsed) : blank()
       }
     } catch {
       valid = false
@@ -137,10 +145,22 @@ export const useHealthStore = defineStore('health', () => {
     void persist()
   }
 
+  function addCoffee() {
+    ensureToday()
+    counters.value.coffee += 1
+    void persist()
+  }
+
+  function removeCoffee() {
+    ensureToday()
+    if (counters.value.coffee > 0) counters.value.coffee -= 1
+    void persist()
+  }
+
   function resetAll() {
     counters.value = blank()
     void persist()
   }
 
-  return { counters, loaded, history, historyError, load, loadHistory, clearHistory, ensureToday, addWater, removeWater, addPee, addPoo, resetAll }
+  return { counters, loaded, history, historyError, load, loadHistory, clearHistory, ensureToday, addWater, removeWater, addPee, addPoo, addCoffee, removeCoffee, resetAll }
 })

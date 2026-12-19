@@ -147,7 +147,7 @@ onBeforeUnmount(() => finishDrag(false))
         <div class="col-span-2 flex items-center justify-between gap-3">
           <div class="flex flex-col gap-1">
             <span class="text-xs font-medium">歌词显示宽度</span>
-            <span class="text-xs text-muted-foreground">横向歌词区的最大宽度。短歌词按实际长度显示，长歌词达到上限时省略。</span>
+            <span class="text-xs text-muted-foreground">横向歌词区使用固定宽度，较长的歌词会滚动显示。</span>
           </div>
           <Select :model-value="String(settings.prefs.compactLyricMaxWidth)" @update:model-value="setLyricsWidth">
             <SelectTrigger class="w-32" aria-label="歌词显示宽度"><SelectValue /></SelectTrigger>

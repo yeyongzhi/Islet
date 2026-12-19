@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import PanelDetailIcon from '@/components/island/PanelDetailIcon.vue'
 import { toast } from 'vue-sonner'
@@ -9,14 +9,23 @@ import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, Con
 import { useGalleryStore } from '@/stores/panelData'
 
 const gallery = useGalleryStore()
-const sources = ref<Record<string, string>>({})
+// base64 图片串很大且只整体替换，使用 shallowRef 避免深层代理开销
+const sources = shallowRef<Record<string, string>>({})
 const paths = computed(() => gallery.data?.paths ?? [])
 let generation = 0
 watch(paths, async list => {
   const request = ++generation
-  const entries = await Promise.all(list.map(async path => {
-    try { return [path, await invoke<string>('read_gallery_image', { path })] as const }
-    catch { return [path, ''] as const }
+  if (!list.length) { sources.value = {}; return }
+  // 优先批量取 320px 缩略图；失败条目（如 GDI+ 不支持的 webp）回退读原图
+  const entries = new Map<string, string>()
+  try {
+    const items = await invoke<{ path: string; data: string }[]>('read_gallery_thumbnails', { paths: list })
+    for (const item of items) entries.set(item.path, item.data)
+  } catch { /* 全部走逐张回退 */ }
+  const failed = list.filter(path => !entries.get(path))
+  await Promise.all(failed.map(async path => {
+    try { entries.set(path, await invoke<string>('read_gallery_image', { path })) }
+    catch { entries.set(path, '') }
   }))
   if (request === generation) sources.value = Object.fromEntries(entries)
 }, { immediate: true })

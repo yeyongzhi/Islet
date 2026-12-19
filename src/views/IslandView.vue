@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core'
 import { compactDisplayWidth, type CompactLyricLayout } from '@/lib/compactLayout'
+import { isValidHotkey, parseHotkey } from '@/lib/hotkey'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { cursorPosition, getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -88,10 +89,10 @@ watch(() => notify.current ?? notify.overlay, (item) => {
   requestAnimationFrame(() => { shaking.value = true; shakeTimer = window.setTimeout(() => { shaking.value = false }, 700) })
 })
 watch(
-  [open, renderPanel, () => settings.prefs.fontSize],
-  ([expanded, panelVisible, fontSize]) => {
-    // 展开时按全局字号缩放 rem，收起时保持 rem 布局尺寸稳定。
-    document.documentElement.style.fontSize = expanded || panelVisible ? `${(16 * fontSize) / 14}px` : '13px'
+  () => settings.prefs.fontSize,
+  (fontSize) => {
+    // 与设置窗口保持一致，所有状态下按全局字号缩放 rem。
+    document.documentElement.style.fontSize = `${(16 * fontSize) / 14}px`
   },
   { immediate: true },
 )
@@ -105,6 +106,7 @@ let checkingFullscreen = false
 let manualFullscreenOverride = false
 let unlistenManualShow: UnlistenFn | undefined
 let unlistenManualHide: UnlistenFn | undefined
+let unlistenDisplayFallback: UnlistenFn | undefined
 let manuallyHidden = false
 const automaticIndicator = ref(false)
 const showCompactIndicator = computed(() => automaticIndicator.value
@@ -400,6 +402,19 @@ async function syncDisplays() {
 }
 
 watch(() => settings.prefs.showOnAllMonitors, () => { void syncDisplays() })
+
+// ---------- 全局快捷键：仅主岛窗口注册，配置变化即时重注册 ----------
+function hotkeyPayload() {
+  const { toggle, settings: settingsHotkey } = settings.prefs.hotkeys
+  return [
+    { action: 'toggle', ...parseHotkey(toggle) },
+    { action: 'settings', ...parseHotkey(settingsHotkey) },
+  ].filter(item => isValidHotkey(item))
+}
+watch(() => [settings.loaded, settings.prefs.hotkeys.toggle, settings.prefs.hotkeys.settings] as const, ([loaded]) => {
+  if (!primaryIsland || !loaded) return
+  invoke('set_global_hotkeys', { hotkeys: hotkeyPayload() }).catch(() => {})
+}, { immediate: true })
 let dragActive = false
 let dragEl: HTMLElement | null = null
 let dragPointerId = -1
@@ -548,8 +563,17 @@ onMounted(async () => {
   if (primaryIsland) void useRemindersStore().start()
   unlistenManualShow = await listen('island://manual-show', () => { manuallyHidden = false; manualFullscreenOverride = true; hiddenByFullscreen = false }).catch(() => undefined)
   unlistenManualHide = await listen('island://manual-hide', () => { manuallyHidden = true; hiddenByFullscreen = false; pinned.value = false; open.value = false; setIslandExpanded(false) }).catch(() => undefined)
+  // 显示器看门狗回退主屏后同步偏好，避免设置页与实际位置不一致
+  if (primaryIsland) {
+    unlistenDisplayFallback = await listen<{ edge: string; offset: number; monitor: string }>('island://display-fallback', (event) => {
+      const { edge, offset, monitor } = event.payload
+      settings.set('monitorName', monitor)
+      settings.updateIslandLayout(edge as IslandEdge, offset)
+    }).catch(() => undefined)
+  }
   manuallyHidden = await invoke<boolean>('islands_manually_hidden').catch(() => false)
-  fullscreenTimer = window.setInterval(() => { updateFullscreen().catch(() => {}) }, 1500)
+  // 窗口隐藏（全屏隐藏/托盘隐藏）时暂停全屏检测轮询
+  fullscreenTimer = window.setInterval(() => { if (document.hidden) return; updateFullscreen().catch(() => {}) }, 1500)
 })
 
 onBeforeUnmount(() => {
@@ -565,6 +589,7 @@ onBeforeUnmount(() => {
   unlistenDragDrop?.()
   unlistenManualShow?.()
   unlistenManualHide?.()
+  unlistenDisplayFallback?.()
 })
 </script>
 
@@ -608,10 +633,10 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
             <span
-              class="min-w-0 truncate font-medium"
+              class="min-w-0 truncate font-semibold"
               :title="notify.current.text"
               :class="notify.current.tone === 'warn' ? 'text-red-400' : 'text-foreground'"
-              :style="{ fontSize: `${settings.prefs.fontSize}px` }"
+              :style="{ fontSize: `${settings.prefs.fontSize - 1}px` }"
             >
               <template v-if="notify.current.volume && !notify.current.volume.mute">
                 音量：<span :key="notify.current.volume.pct" class="volume-number">{{ notify.current.volume.pct }}</span>% 🔊
@@ -631,7 +656,7 @@ onBeforeUnmount(() => {
         </div>
       <!-- 展开层：面板内容 -->
       <div class="island-panel-layer" :style="panelLayerPosition">
-        <IslandPanel :style="panelLayerStyle" :pinned="pinned" :open="open" :render-content="renderPanel" :notification="notify.overlay" :notification-icon="notify.overlay ? NOTIFY_ICONS[notify.overlay.kind] : undefined" @drag="beginDrag" @toggle-pin="togglePin" />
+        <IslandPanel :style="panelLayerStyle" :pinned="pinned" :open="open" :render-content="renderPanel" :notification="notify.overlay" :notification-icon="notify.overlay ? NOTIFY_ICONS[notify.overlay.kind] : undefined" @drag="beginDrag" @toggle-pin="togglePin" @collapse="collapseSoon()" />
       </div>
     </div>
   </main>
@@ -666,7 +691,8 @@ onBeforeUnmount(() => {
   color: var(--foreground);
   opacity: 1;
   transform: scale(1);
-  transition: opacity 260ms ease, transform 260ms ease;
+  /* 缓动跟随设置的形变曲线，与壳层节奏一致 */
+  transition: opacity 260ms var(--morph-easing, ease), transform 260ms var(--morph-easing, ease);
 }
 
 .island-shell--open .island-pill-layer {
@@ -682,7 +708,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
   transform: scale(0.96);
   transform-origin: top center;
-  transition: opacity 300ms ease, transform 300ms ease;
+  transition: opacity 300ms var(--morph-easing, ease), transform 300ms var(--morph-easing, ease);
 }
 
 .island-shell--open .island-panel-layer {

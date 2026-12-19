@@ -7,7 +7,7 @@ import { parseQuickstartIcon, type QuickstartIcon } from '@/lib/quickstartIcons'
 import { useIslandStore } from '@/stores/island'
 
 /** 面板卡片数据（存 data/panels/<key>.json） */
-function usePanelData<T>(key: string, parse: (raw: unknown) => T) {
+export function usePanelData<T>(key: string, parse: (raw: unknown) => T) {
   const data = ref<T | null>(null)
   const loaded = ref(false)
   const error = ref('')

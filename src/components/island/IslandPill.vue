@@ -31,8 +31,26 @@ const enabled = computed(() => new Set(settings.prefs.compactLyricsEnabled ? lyr
 const lyricText = computed(() => props.editMode
   ? '晚风吹过亮着灯的街道，沿着熟悉的路慢慢走，直到远处的灯火和星光连成一片'
   : music.currentLyric || music.state?.title || '未播放音乐')
-watch(() => settings.prefs.compactLyricsEnabled, enabled => {
-  if (enabled && !props.editMode) music.startPolling()
+const lyricTextElement = ref<HTMLElement | null>(null)
+const lyricContentElement = ref<HTMLElement | null>(null)
+const lyricOverflow = ref(0)
+function measureLyric() {
+  const element = lyricTextElement.value
+  const content = lyricContentElement.value
+  lyricOverflow.value = element && content ? Math.max(0, content.scrollWidth - element.clientWidth) : 0
+}
+
+watch([lyricTextElement, lyricContentElement], ([element, content], _, onCleanup) => {
+  if (!element || !content) return
+  const observer = new ResizeObserver(measureLyric)
+  observer.observe(element)
+  observer.observe(content)
+  onCleanup(() => observer.disconnect())
+  measureLyric()
+}, { flush: 'post' })
+watch([lyricText, () => settings.prefs.fontSize, () => settings.prefs.fontFamily], measureLyric, { flush: 'post' })
+watch(() => settings.prefs.compactLyricsEnabled, (enabled, _, onCleanup) => {
+  if (enabled && !props.editMode) onCleanup(music.acquirePolling())
 }, { immediate: true })
 const displayedItems = computed(() => props.previewItems ?? settings.prefs.compactItems)
 const layoutWidth = computed(() => compactWidth(displayedItems.value, settings.prefs))
@@ -46,12 +64,12 @@ const volumeError = ref(false), diskError = ref(false)
 let volumeTimer: number | undefined, diskTimer: number | undefined
 let volumeBusy = false, diskBusy = false
 async function refreshVolume() {
-  if (volumeBusy) return
+  if (volumeBusy || document.hidden) return
   volumeBusy = true
   try { volume.value = await invoke<{ percent: number; muted: boolean }>('get_output_volume'); volumeError.value = false } catch { volumeError.value = true } finally { volumeBusy = false }
 }
 async function refreshDisk() {
-  if (diskBusy) return
+  if (diskBusy || document.hidden) return
   diskBusy = true
   try {
     const disks = await invoke<{ total_gb: number; available_gb: number }[]>('get_disks')
@@ -76,6 +94,7 @@ watch(() => [enabled.value.has('cpu') || enabled.value.has('memory'), enabled.va
   if (speed !== usingSpeed) { if (speed) metrics.acquireSpeed(); else metrics.releaseSpeed(); usingSpeed = speed }
 }, { immediate: true })
 async function refreshBattery() {
+  if (document.hidden) return
   try { battery.value = (await invoke<{ battery_pct: number | null }>('get_system_info')).battery_pct } catch { battery.value = null }
 }
 watch(() => [settings.prefs.weatherCity, settings.prefs.weatherLocation?.latitude, settings.prefs.weatherLocation?.longitude], () => { if (!props.editMode) weather.load() })
@@ -185,13 +204,13 @@ function metricIcon(id: CompactItem) {
         :ref="element => lyricCenter = element as HTMLElement | null"
         class="flex min-w-0 items-center justify-center gap-1.5"
         :class="{ 'flex-col': isDockedSide, invisible: hideLyricsCenter }"
-        :style="isDockedSide ? undefined : hideLyricsCenter
-          ? { minWidth: '200px', maxWidth: '200px' }
-          : { maxWidth: `${settings.prefs.compactLyricMaxWidth}px` }"
+        :style="isDockedSide ? undefined : { width: `${settings.prefs.compactLyricMaxWidth}px` }"
       >
           <img v-if="!editMode && music.thumbnail" :src="music.thumbnail" alt="专辑封面" class="size-5 shrink-0 rounded-[2px] object-cover" @error="music.thumbnail = null" />
           <span v-else class="flex size-5 shrink-0 items-center justify-center rounded-[2px] bg-muted text-primary" aria-hidden="true"><Music class="size-4" /></span>
-          <span class="min-w-0 max-w-full truncate text-xs font-medium" :title="lyricText">{{ lyricText }}</span>
+          <span :ref="element => lyricTextElement = element as HTMLElement | null" class="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-xs font-medium" :title="lyricText">
+            <span :key="lyricText" :ref="element => lyricContentElement = element as HTMLElement | null" class="inline-block whitespace-nowrap" :class="{ 'lyric-scroll': lyricOverflow > 0 }" :style="{ '--lyric-overflow': `${lyricOverflow}px`, '--lyric-duration': `${Math.max(3, lyricOverflow / 24)}s`, animationPlayState: editMode || music.state?.playing ? 'running' : 'paused' }">{{ lyricText }}</span>
+          </span>
       </div>
       <div v-if="side !== 'none' || isDockedSide" class="flex min-w-0 items-center justify-center gap-1">
         <RobotFace v-if="side === 'face'" class="size-8 shrink-0" />
@@ -255,41 +274,14 @@ function metricIcon(id: CompactItem) {
   font-size: var(--text-xs);
 }
 
-/* 音乐律动条：四根柱子交错跳动 */
-.eq-bar {
-  width: 2.5px;
-  height: 100%;
-  border-radius: 1.5px;
-  background: var(--primary);
-  animation: eq-bounce 0.9s ease-in-out infinite;
-  transform-origin: bottom;
+.lyric-scroll {
+  animation: lyric-scroll var(--lyric-duration) linear infinite alternate;
 }
-
-/* 侧边长条的竖向律动：柱子改为横向宽度跳动 */
-.eq--vertical .eq-bar {
-  width: 100%;
-  height: 2.5px;
-  transform-origin: center;
-  animation-name: eq-bounce-x;
+@keyframes lyric-scroll {
+  0%, 10% { transform: translateX(0); }
+  90%, 100% { transform: translateX(calc(-1 * var(--lyric-overflow))); }
 }
-
-@keyframes eq-bounce {
-  0%,
-  100% {
-    height: 30%;
-  }
-  50% {
-    height: 100%;
-  }
-}
-
-@keyframes eq-bounce-x {
-  0%,
-  100% {
-    width: 30%;
-  }
-  50% {
-    width: 100%;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .lyric-scroll { animation-duration: calc(var(--lyric-duration) * 2); }
 }
 </style>

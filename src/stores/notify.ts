@@ -245,7 +245,13 @@ export const useNotifyStore = defineStore('notify', () => {
     let notified: Record<string, string> = {}
     let canSave = true
     try { notified = JSON.parse((await invoke<string | null>('load_panel_data', { key: 'countdown-notified' })) || '{}') } catch { canSave = false }
+    // 倒数日按天提醒：随全局时钟跨分钟时检查一次即可，避免每秒遍历
+    let lastCountdownMinute = -1
     watch(() => [island.now, countdown.data] as const, () => {
+      const nowDate = island.now
+      const minuteOfDay = nowDate.getHours() * 60 + nowDate.getMinutes()
+      if (minuteOfDay === lastCountdownMinute) return
+      lastCountdownMinute = minuteOfDay
       const day = new Date().toLocaleDateString('sv-SE')
       if (!permitted({ kind: 'countdown', text: '' })) return
       for (const item of countdown.data ?? []) {
@@ -256,7 +262,13 @@ export const useNotifyStore = defineStore('notify', () => {
         if (canSave) invoke('save_panel_data', { key: 'countdown-notified', json: JSON.stringify(notified) }).catch(() => {})
       }
     }, { immediate: true })
+    // 日程提醒精度为分钟：跨分钟时检查一次即可
+    let lastEventMinute = -1
     watch(() => [island.now, events.data] as const, () => {
+      const nowDate = island.now
+      const minuteOfDay = nowDate.getHours() * 60 + nowDate.getMinutes()
+      if (minuteOfDay === lastEventMinute) return
+      lastEventMinute = minuteOfDay
       if (!permitted({ kind: 'event', text: '' })) return
       const now = Date.now()
       for (const item of events.data ?? []) {

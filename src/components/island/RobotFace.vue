@@ -16,8 +16,9 @@ function loop() {
     loop()
   }, 3500 + Math.random() * 4500)
 }
-onMounted(() => { if (!props.mood) { loop(); music.startPolling() } })
-onBeforeUnmount(() => { window.clearTimeout(timer); window.clearTimeout(blinkTimer) })
+let releaseMusic: (() => void) | undefined
+onMounted(() => { if (!props.mood) { loop(); releaseMusic = music.acquirePolling(true) } })
+onBeforeUnmount(() => { window.clearTimeout(timer); window.clearTimeout(blinkTimer); releaseMusic?.() })
 const currentMood = computed<Mood>(() => props.mood ?? (props.happy || music.state?.playing ? 'happy' : spontaneousMood.value))
 const mouthPath = computed(() => ({ neutral: 'M20 24 Q24 25 28 24', happy: 'M18 22 Q24 28 30 22', angry: 'M20 25 Q24 22 28 25', sad: 'M19 26 Q24 21 29 26', surprised: 'M24 22 a2.2 2.2 0 1 0 .01 0', sleepy: 'M21 24 Q24 26 27 24', excited: 'M19 22 Q24 29 29 22 Z', wink: 'M19 22 Q24 27 30 22', thinking: 'M21 24 Q24 22 27 24', smug: 'M19 24 Q25 28 30 22' })[currentMood.value])
 const curvedEyes = computed(() => currentMood.value === 'excited' || currentMood.value === 'sleepy')
